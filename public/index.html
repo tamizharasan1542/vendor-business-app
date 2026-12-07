@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111827"><meta name="description" content="Simple business management for vendors">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/styles.css">
+<title>VendorBiz — Business Manager</title>
+</head>
+<body>
+<div id="authView" class="auth-wrap">
+  <div class="auth-card">
+    <div class="brand-mark">V</div><p class="eyebrow">SIMPLE BUSINESS MANAGEMENT</p>
+    <h1 id="authTitle">Welcome back</h1><p class="muted" id="authSubtitle">Log in to manage your business.</p>
+    <form id="loginForm" class="stack">
+      <label>Email<input name="email" type="email" placeholder="you@example.com" required></label>
+      <label>Password<input name="password" type="password" placeholder="At least 8 characters" required></label>
+      <button class="btn primary" type="submit">Log in</button>
+    </form>
+    <form id="registerForm" class="stack hidden">
+      <label>Your name<input name="name" required></label>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Password<input name="password" type="password" minlength="8" required></label>
+      <label>Business name<input name="businessName" placeholder="e.g. Tamil Enterprises" required></label>
+      <label>Business description<textarea name="description" rows="2" placeholder="Milk distribution and retail supply"></textarea></label>
+      <button class="btn primary" type="submit">Create business</button>
+    </form>
+    <p class="auth-switch"><span id="switchText">New here?</span> <button id="switchAuth" class="text-btn">Create an account</button></p>
+    <p class="tiny muted">Demo prototype · Vendor-side access only</p>
+  </div>
+</div>
+<div id="appView" class="app-shell hidden">
+  <aside class="sidebar">
+    <div class="side-brand"><span class="brand-mark small">V</span><span>VendorBiz</span></div>
+    <nav id="sideNav">
+      <button class="nav-item active" data-page="dashboard"><span>⌂</span> Overview</button>
+      <button class="nav-item" data-page="products"><span>▦</span> Products</button>
+      <button class="nav-item" data-page="customers"><span>♙</span> Customers</button>
+      <button class="nav-item" data-page="purchases"><span>＋</span> Purchases</button>
+      <button class="nav-item" data-page="sales"><span>↗</span> Sales & Billing</button>
+      <button class="nav-item" data-page="payments"><span>₹</span> Payments</button>
+      <button class="nav-item" data-page="reports"><span>▤</span> Reports</button>
+      <button class="nav-item" data-page="expenses"><span>−</span> Expenses</button>
+    </nav>
+    <div class="side-bottom"><button class="nav-item" id="installBtn">⇩ Install app</button><button class="nav-item" id="logoutBtn">↪ Log out</button></div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><div><p class="eyebrow" id="pageEyebrow">BUSINESS OVERVIEW</p><h1 id="pageTitle">Overview</h1></div><div class="top-actions"><span class="business-pill" id="businessName">Your business</span><button class="avatar" id="profileBtn" title="Profile">U</button></div></header>
+    <div id="content" class="content"></div>
+  </main>
+</div>
+<div id="toast" class="toast"></div>
+<dialog id="modal" class="modal"><form method="dialog"><button class="modal-close" aria-label="Close">×</button></form><div id="modalContent"></div></dialog>
+<script src="/app.js"></script>
+</body></html>
