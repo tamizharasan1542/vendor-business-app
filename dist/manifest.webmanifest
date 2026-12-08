@@ -1,13 +1,13 @@
 {
-  "name": "Business Tracker",
-  "short_name": "Biz Tracker",
+  "name": "Vendora",
+  "short_name": "Vendora",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f3f6f7",
-  "theme_color": "#0f766e",
-  "description": "Track stock, sales, customers, and business performance.",
+  "background_color": "#f7f5fa",
+  "theme_color": "#6d28d9",
+  "description": "Your Business. Simplified. Track stock, sales, customers, and business performance.",
   "icons": [
     {
       "src": "/icon.svg",

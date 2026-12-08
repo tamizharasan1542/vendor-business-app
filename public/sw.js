@@ -1,4 +1,4 @@
-const CACHE_NAME = 'business-tracker-v2';
+const CACHE_NAME = 'vendora-v2';
 const APP_SHELL = [
     '/',
     '/manifest.webmanifest',
