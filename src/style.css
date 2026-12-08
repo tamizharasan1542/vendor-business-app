@@ -537,6 +537,68 @@ th {
     text-align: center;
 }
 
+.startup-splash {
+    position: fixed;
+    z-index: 9999;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--page);
+    color: var(--text);
+}
+
+.startup-splash-brand {
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    text-align: center;
+}
+
+.startup-splash-brand img {
+    width: 80px;
+    height: 80px;
+    border-radius: 20px;
+    box-shadow: var(--shadow);
+}
+
+.startup-splash-brand strong {
+    margin-top: 18px;
+    font-size: clamp(28px, 7vw, 36px);
+    letter-spacing: -.04em;
+}
+
+.startup-splash-brand span {
+    margin-top: 7px;
+    color: var(--muted);
+    font-size: 15px;
+}
+
+.startup-loading-bar {
+    position: absolute;
+    bottom: max(28px, calc(env(safe-area-inset-bottom) + 22px));
+    left: 50%;
+    width: min(190px, calc(100vw - 64px));
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--border);
+    transform: translateX(-50%);
+}
+
+.startup-loading-bar span {
+    display: block;
+    width: 35%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    animation: startup-loading 1.3s ease-in-out infinite alternate;
+}
+
+@keyframes startup-loading {
+    from { transform: translateX(-120%); }
+    to { transform: translateX(300%); }
+}
+
 [hidden] {
     display: none !important;
 }
@@ -926,10 +988,18 @@ th {
     gap: 14px;
 }
 
+.form-grid > * {
+    min-width: 0;
+}
+
 .form-grid label,
 .settings-form label,
 .period-filter {
     margin: 0;
+}
+
+.form-grid label {
+    min-width: 0;
 }
 
 .form-grid input,
@@ -937,6 +1007,54 @@ th {
 .settings-form input,
 .settings-form textarea {
     margin-top: 7px;
+}
+
+.date-input-wrap {
+    position: relative;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    margin-top: 7px;
+}
+
+.date-input-wrap input[type="date"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin-top: 0;
+    padding-right: 44px;
+    appearance: none;
+    -webkit-appearance: none;
+}
+
+.date-input-wrap input[type="date"]::-webkit-calendar-picker-indicator {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 42px;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+.date-input-icon {
+    position: absolute;
+    top: 50%;
+    right: 12px;
+    display: grid;
+    width: 20px;
+    height: 20px;
+    place-items: center;
+    color: var(--muted);
+    pointer-events: none;
+    transform: translateY(-50%);
+}
+
+.date-input-icon svg {
+    width: 18px;
+    height: 18px;
 }
 
 .transaction-form h3 {
@@ -1060,6 +1178,35 @@ th {
 .transaction-list {
     display: grid;
     gap: 12px;
+}
+
+.customer-name-button {
+    display: grid;
+    gap: 3px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-weight: 650;
+    text-align: left;
+}
+
+.customer-name-button:hover,
+.customer-name-button:focus-visible {
+    text-decoration: underline;
+}
+
+.customer-name-button small {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.customer-bills-back {
+    width: auto;
+    min-height: 40px;
+    margin: 0 0 8px;
+    padding: 9px 12px;
 }
 
 .transaction-card,
@@ -2162,6 +2309,11 @@ th {
         animation-duration: .01ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: .01ms !important;
+    }
+
+    .startup-loading-bar span {
+        width: 100%;
+        animation: none;
     }
 }
 

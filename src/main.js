@@ -71,6 +71,7 @@ const iconPaths = {
     paymentPaid: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     remove: '<path d="M3 6h18"/><path d="M8 6V4h8v2m3 0-1 14H6L5 6"/><path d="M10 11v5m4-5v5"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
     bills: '<path d="M4 3h16v18l-3-2-3 2-4-2-3 2-3-2V3Z"/><path d="M8 8h8M8 12h8M8 16h4"/>',
     investment: '<path d="M3 3h2l2.4 12.4a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 8H6"/><circle cx="10" cy="21" r="1"/><circle cx="18" cy="21" r="1"/>',
     profit: '<path d="M3 17 9 11l4 4 8-9"/><path d="M15 6h6v6"/>',
@@ -96,6 +97,15 @@ function iconSvg(name, className = '') {
 
 function brandLockup() {
     return '<div class="brand"><img src="/icon.svg" alt=""><span class="brand-copy"><strong>Vendora</strong><small>Your Business. Simplified.</small></span></div>';
+}
+
+function dateFieldMarkup(id, label) {
+    return `<label>${label}
+        <span class="date-input-wrap">
+            <input id="${id}" type="date" value="${localDateString(new Date())}" required>
+            <span class="date-input-icon">${iconSvg('calendar')}</span>
+        </span>
+    </label>`;
 }
 
 function escapeHtml(value = '') {
@@ -1089,7 +1099,12 @@ async function renderCustomers() {
                         <tbody>
                             ${data.map(customer => `
                                 <tr>
-                                    <td>${escapeHtml(customer.name)}</td>
+                                    <td>
+                                        <button class="customer-name-button" type="button" data-customer-bills="${customer.id}">
+                                            <span>${escapeHtml(customer.name)}</span>
+                                            <small>View bills</small>
+                                        </button>
+                                    </td>
                                     <td>${escapeHtml(customer.phone || '-')}</td>
                                     <td>${escapeHtml(customer.billing_cycle)}</td>
                                 </tr>
@@ -1127,6 +1142,19 @@ async function renderCustomers() {
         }
 
         await renderCustomers();
+    });
+
+    document.querySelectorAll('[data-customer-bills]').forEach(button => {
+        button.addEventListener('click', () => {
+            selectedSection = 'sales';
+            dashboardDrilldown = {
+                section: 'sales',
+                filter: 'customer',
+                customerId: button.dataset.customerBills,
+                allTime: true
+            };
+            renderDashboard();
+        });
     });
 }
 
@@ -1252,7 +1280,7 @@ async function renderPurchases() {
         ${products.length ? dashboardDrilldown?.section === 'purchases' ? '' : `
             <form id="purchaseForm" class="panel transaction-form">
                 <div class="form-grid">
-                    <label>Purchase date<input id="purchaseDate" type="date" value="${localDateString(new Date())}" required></label>
+                    ${dateFieldMarkup('purchaseDate', 'Purchase date')}
                     <label>Supplier (optional)<input id="supplierName" placeholder="Supplier name"></label>
                 </div>
                 <h3>Purchased products</h3>
@@ -1349,7 +1377,7 @@ async function renderExpenses() {
         </div>
         ${dashboardDrilldown?.section === 'expenses' ? '' : `<form id="expenseForm" class="panel transaction-form">
             <div class="form-grid">
-                <label>Date<input id="expenseDate" type="date" value="${localDateString(new Date())}" required></label>
+                ${dateFieldMarkup('expenseDate', 'Date')}
                 <label>Category<input id="expenseCategory" placeholder="Vendor cost, transport, rent..." required></label>
                 <label>Amount<input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" required></label>
                 <label>Description<input id="expenseDescription" placeholder="Optional details"></label>
@@ -1399,6 +1427,9 @@ async function renderExpenses() {
 }
 
 async function renderSales() {
+    const customerId = dashboardDrilldown?.section === 'sales'
+        ? dashboardDrilldown.customerId
+        : null;
     let salesQuery = supabase.from('sales')
         .select('id, sale_date, total_amount, paid_amount, payment_status, customers(name), sale_items(quantity, unit_price, total_amount, products(name, unit))', { count: 'exact' })
         .eq('vendor_id', currentVendor.id)
@@ -1415,6 +1446,8 @@ async function renderSales() {
             salesQuery = salesQuery.gt('paid_amount', 0);
         }
     }
+    if (customerId) salesQuery = salesQuery.eq('customer_id', customerId);
+
     const [productsResult, customersResult, salesResult, customerPricesResult] = await Promise.all([
         supabase.from('products').select('id, name, unit, selling_price, current_stock')
             .eq('vendor_id', currentVendor.id).order('name'),
@@ -1434,6 +1467,9 @@ async function renderSales() {
     const products = productsResult.data || [];
     const customers = customersResult.data || [];
     const sales = salesResult.data || [];
+    const selectedCustomer = customerId
+        ? customers.find(customer => customer.id === customerId)
+        : null;
     const customerPrices = new Map((customerPricesResult.data || []).map(rule => [
         `${rule.customer_id}:${rule.product_id}`,
         Number(rule.price)
@@ -1441,12 +1477,17 @@ async function renderSales() {
     renderLayout(`
         <div class="section-heading">
             <div>
-                <h1>${dashboardDrilldown?.section === 'sales' && dashboardDrilldown.filter === 'unpaid'
+                ${customerId ? '<button id="backToCustomers" class="secondary-button customer-bills-back" type="button">Back to customers</button>' : ''}
+                <h1>${customerId
+                    ? `Bills for ${escapeHtml(selectedCustomer?.name || 'customer')}`
+                    : dashboardDrilldown?.section === 'sales' && dashboardDrilldown.filter === 'unpaid'
                     ? `Unpaid bills (${salesResult.count ?? sales.length})`
                     : dashboardDrilldown?.section === 'sales' && dashboardDrilldown.filter === 'payments'
                         ? `Sales with payments (${salesResult.count ?? sales.length})`
                         : `Sales and bills (${salesResult.count ?? sales.length})`}</h1>
-                <p class="muted">${dashboardDrilldown?.section === 'sales'
+                <p class="muted">${customerId
+                    ? `${salesResult.count ?? sales.length} bills · ${escapeHtml(selectedCustomer?.phone || 'No phone number on file')}`
+                    : dashboardDrilldown?.section === 'sales'
                     ? dashboardDrilldown.allTime
                         ? 'All bills with an outstanding balance.'
                         : `Showing ${dashboardDrilldown.start} to ${dashboardDrilldown.end}.`
@@ -1456,7 +1497,7 @@ async function renderSales() {
         ${dashboardDrilldown?.section === 'sales' ? '' : products.length && customers.length ? `
             <form id="saleForm" class="panel transaction-form">
                 <div class="form-grid">
-                    <label>Sale date<input id="saleDate" type="date" value="${localDateString(new Date())}" required></label>
+                    ${dateFieldMarkup('saleDate', 'Sale date')}
                     <label>Customer
                         <select id="saleCustomer" required>
                             <option value="">Choose customer</option>
@@ -1523,6 +1564,12 @@ async function renderSales() {
         </div>
         <div id="message" class="message" hidden></div>
     `);
+
+    document.getElementById('backToCustomers')?.addEventListener('click', () => {
+        selectedSection = 'customers';
+        dashboardDrilldown = null;
+        renderDashboard();
+    });
 
     if (products.length && customers.length && dashboardDrilldown?.section !== 'sales') {
         const itemContainer = document.getElementById('saleItems');
