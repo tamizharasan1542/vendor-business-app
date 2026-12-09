@@ -23,6 +23,8 @@ let currentVendor = null;
 let currentBusinessRole = null;
 let businessMemberships = [];
 let currentCustomerRecords = [];
+let unreadNotificationCount = 0;
+let notificationChannel = null;
 let currentRole = 'vendor';
 let selectedSection = 'overview';
 let selectedProfilePage = 'home';
@@ -32,10 +34,14 @@ let pendingAccountType = 'business';
 let accountType = 'business';
 let dashboardPeriod = 'month';
 let dashboardDrilldown = null;
+let editingCustomerId = null;
 let activeGuidedTour = null;
 let deferredInstallPrompt = null;
 let selectedCustomerOrderDate = '';
 let selectedVendorOrdersDate = '';
+let selectedBillStartDate = '';
+let selectedBillEndDate = '';
+let selectedBillVendorId = '';
 let appInstalled = window.matchMedia('(display-mode: standalone)').matches
     || window.navigator.standalone === true;
 
@@ -82,6 +88,14 @@ const iconPaths = {
     unpaid: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     due: '<path d="M3 6h18v13H3z"/><path d="M3 10h18"/><path d="M7 15h3"/>',
     notifications: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    orderPending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    orderAccepted: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
+    orderDelivered: '<path d="M3 12.5 8.5 18 21 5"/>',
+    orderCancelled: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+    orderActive: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
+    directory: '<path d="M3 10h18"/><path d="M5 10v10h14V10"/><path d="m3 10 2-6h14l2 6"/><path d="M9 20v-5h6v5"/>',
+    requests: '<path d="M4 5h16v14H4z"/><path d="m7 9 5 3 5-3"/><path d="m9 15 2 2 4-4"/>',
     chevron: '<path d="m9 18 6-6-6-6"/>',
     workspace: '<path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-6h6v6"/><path d="M9 9h.01M15 9h.01"/>',
     team: '<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -98,14 +112,26 @@ function iconSvg(name, className = '') {
     return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || ''}</svg>`;
 }
 
+function orderStatusMarkup(status) {
+    const statusDetails = {
+        pending: ['Pending', 'orderPending'],
+        accepted: ['Accepted', 'orderAccepted'],
+        completed: ['Delivered', 'orderDelivered'],
+        cancelled: ['Cancelled', 'orderCancelled'],
+        active: ['Active', 'orderActive']
+    };
+    const [label, icon] = statusDetails[status] || [status, 'orders'];
+    return `<span class="order-status ${escapeHtml(status)}" role="status">${iconSvg(icon, 'order-status-icon')}<span>${escapeHtml(label)}</span></span>`;
+}
+
 function brandLockup() {
     return '<div class="brand"><img src="/icon.svg" alt=""><span class="brand-copy"><strong>Vendora</strong><small>Your Business. Simplified.</small></span></div>';
 }
 
-function dateFieldMarkup(id, label, value = localDateString(new Date()), min = '') {
+function dateFieldMarkup(id, label, value = localDateString(new Date()), min = '', max = '') {
     return `<label>${label}
         <span class="date-input-wrap">
-            <input id="${id}" type="date" value="${escapeHtml(value)}" ${min ? `min="${escapeHtml(min)}"` : ''} required>
+            <input id="${id}" type="date" value="${escapeHtml(value)}" ${min ? `min="${escapeHtml(min)}"` : ''} ${max ? `max="${escapeHtml(max)}"` : ''} required>
             <span class="date-input-icon">${iconSvg('calendar')}</span>
         </span>
     </label>`;
@@ -151,6 +177,38 @@ function formatMoney(value) {
         currency: 'INR',
         maximumFractionDigits: 2
     }).format(Number(value) || 0);
+}
+
+function subscribeToNotifications() {
+    if (notificationChannel) supabase.removeChannel(notificationChannel);
+    if (!currentUser) return;
+
+    notificationChannel = supabase.channel(`user-notifications-${currentUser.id}`)
+        .on('postgres_changes', {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `recipient_user_id=eq.${currentUser.id}`
+        }, () => {
+            unreadNotificationCount += 1;
+            document.querySelectorAll('[data-section="notifications"] .notification-count')
+                .forEach(badge => {
+                    badge.textContent = String(unreadNotificationCount);
+                    badge.hidden = false;
+                });
+            if (selectedSection === 'notifications') renderNotifications();
+        })
+        .subscribe(status => {
+            if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                console.error('Notification subscription failed:', status);
+            }
+        });
+}
+
+function stopNotificationSubscription() {
+    if (notificationChannel) supabase.removeChannel(notificationChannel);
+    notificationChannel = null;
+    unreadNotificationCount = 0;
 }
 
 async function loadOutstandingSales(vendorId) {
@@ -202,6 +260,12 @@ function salePaymentStatus(sale) {
 function e164Phone(value) {
     const digits = String(value || '').replace(/\D/g, '');
     return digits ? `+${digits}` : '';
+}
+
+function vapidApplicationKey(value) {
+    const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    return Uint8Array.from(atob(padded), character => character.charCodeAt(0));
 }
 
 function localDateString(date) {
@@ -404,6 +468,7 @@ async function loadApplication(
     const { data: { user }, error } = await supabase.auth.getUser();
 
     if (!user) {
+        stopNotificationSubscription();
         currentUser = null;
         currentVendor = null;
         currentBusinessRole = null;
@@ -419,6 +484,7 @@ async function loadApplication(
     }
 
     currentUser = user;
+    subscribeToNotifications();
 
     const { error: invitationError } = await supabase.rpc('accept_business_invitations');
     if (invitationError) {
@@ -431,7 +497,7 @@ async function loadApplication(
 
     const { data: memberships, error: membershipError } = await supabase
         .from('business_members')
-        .select('vendor_id, role, vendors(id, owner_name, business_name, phone, address, upi_id, bank_account_name, bank_account_number, bank_ifsc, created_at)')
+        .select('vendor_id, role, vendors(id, owner_name, business_name, business_description, phone, address, upi_id, bank_account_name, bank_account_number, bank_ifsc, razorpay_enabled, created_at)')
         .eq('user_id', user.id);
 
     if (membershipError) {
@@ -466,7 +532,7 @@ async function loadApplication(
 
     const { data: customerRecords, error: customerError } = await supabase
         .from('customers')
-        .select('id, name, phone, vendor_id, vendors(id, business_name, phone, upi_id, bank_account_name, bank_account_number, bank_ifsc)')
+        .select('id, name, phone, vendor_id, vendors(id, business_name, business_description, phone, upi_id, bank_account_name, bank_account_number, bank_ifsc, razorpay_enabled)')
         .eq('auth_user_id', user.id);
 
     if (customerError) {
@@ -479,7 +545,20 @@ async function loadApplication(
 
     currentCustomerRecords = customerRecords || [];
 
-    if (continueAs === 'customer' && currentCustomerRecords.length) {
+    const { count: unreadCount, error: notificationCountError } = await supabase
+        .from('notifications')
+        .select('id', { count: 'exact', head: true })
+        .is('read_at', null);
+    if (notificationCountError) {
+        app.innerHTML = `<div class="center-card">
+            <h2>Unable to load notifications</h2>
+            <p>${escapeHtml(readableError(notificationCountError))}</p>
+        </div>`;
+        return;
+    }
+    unreadNotificationCount = unreadCount || 0;
+
+    if (continueAs === 'customer') {
         currentRole = 'customer';
         currentVendor = null;
         currentBusinessRole = null;
@@ -502,23 +581,6 @@ async function loadApplication(
         localStorage.setItem('business-tracker-active-role', 'vendor');
         selectedSection = 'overview';
         await renderDashboard();
-        if (continueAs === 'customer' && !currentCustomerRecords.length) {
-            showMessage('No customer account is linked to this phone yet. Opened your business workspace instead.');
-        }
-        return;
-    }
-
-    if (continueAs === 'customer' && !currentCustomerRecords.length) {
-        const { error: signOutError } = await supabase.auth.signOut();
-        if (signOutError) {
-            app.innerHTML = `<div class="center-card">
-                <h2>Customer account not linked</h2>
-                <p>${escapeHtml(readableError(signOutError))}</p>
-            </div>`;
-            return;
-        }
-        currentUser = null;
-        renderAuth('This phone number is not linked to a customer record yet. Ask the business to add your verified phone number.');
         return;
     }
 
@@ -546,6 +608,9 @@ function renderVendorRegistration() {
                 <label>Business address</label>
                 <textarea id="address" placeholder="Business address"></textarea>
 
+                <label>Business description</label>
+                <textarea id="businessDescription" placeholder="What does your business offer?"></textarea>
+
                 <label>UPI ID (optional)</label>
                 <input id="upiId" placeholder="business@upi">
 
@@ -566,7 +631,8 @@ function renderVendorRegistration() {
             p_business_name: document.getElementById('businessName').value.trim(),
             p_phone: e164Phone(currentUser.phone),
             p_address: document.getElementById('address').value.trim() || null,
-            p_upi_id: document.getElementById('upiId').value.trim() || null
+            p_upi_id: document.getElementById('upiId').value.trim() || null,
+            p_business_description: document.getElementById('businessDescription').value.trim() || null
         });
 
         if (error || !businessId) {
@@ -580,16 +646,32 @@ function renderVendorRegistration() {
 
 function renderLayout(content) {
     const navigation = currentRole === 'customer'
-        ? [['bills', 'My bills', 'Bills'], ['orders', 'Place orders', 'Orders']]
-        : [
+        ? [['bills', 'My bills', 'Bills'], ['orders', 'Place orders', 'Orders'], ['directory', 'Find businesses', 'Businesses'], ['notifications', 'Notifications', 'Alerts']]
+        : currentBusinessRole === 'operations'
+            ? [
+                ['overview', 'Today', 'Home'],
+                ['products', 'Stock', 'Stock'],
+                ['orders', 'Daily orders', 'Orders'],
+                ['sales', 'Add sale', 'Sales'],
+                ['notifications', 'Notifications', 'Alerts']
+            ]
+            : [
             ['overview', 'Overview', 'Home'],
             ['products', 'Products', 'Stock'],
-            ['customers', 'Customers', 'People'],
+            ['customers', 'Customers', 'Customers'],
             ['purchases', 'Stock purchases', 'Buy'],
             ['orders', 'Daily orders', 'Orders'],
+            ['requests', 'Customer requests', 'Requests'],
             ['sales', 'Sales', 'Sales'],
-            ['expenses', 'Expenses', 'Expenses']
+            ['expenses', 'Expenses', 'Expenses'],
+            ['notifications', 'Notifications', 'Alerts']
         ];
+    const mobilePrimarySections = currentRole === 'customer'
+        ? ['bills', 'orders', 'directory', 'notifications']
+        : currentBusinessRole === 'operations'
+            ? ['products', 'orders', 'overview', 'sales', 'notifications']
+            : ['products', 'customers', 'overview', 'purchases', 'orders'];
+    const overflowNavigation = navigation.filter(([section]) => !mobilePrimarySections.includes(section));
     const heading = currentRole === 'customer'
         ? 'Customer portal'
         : currentVendor.business_name;
@@ -613,15 +695,16 @@ function renderLayout(content) {
         : '';
 
     app.innerHTML = `
-        <div class="layout" data-role="${currentRole}">
+        <div class="layout" data-role="${currentRole}" data-access="${currentBusinessRole || currentRole}">
             <aside class="sidebar">
                 ${brandLockup()}
 
                 <nav>
                     ${navigation.map(([section, title, shortTitle]) => `
-                        <button data-section="${section}" aria-label="${title}" title="${title}">
+                        <button data-section="${section}" data-mobile-primary="${mobilePrimarySections.includes(section)}" aria-label="${title}" title="${title}">
                             ${iconSvg(section, 'nav-icon')}
                             <span class="nav-label"><span class="nav-label-full">${title}</span><span class="nav-label-short">${shortTitle}</span></span>
+                            ${section === 'notifications' ? `<span class="notification-count" ${unreadNotificationCount ? '' : 'hidden'}>${unreadNotificationCount}</span>` : ''}
                         </button>
                     `).join('')}
                 </nav>
@@ -641,14 +724,33 @@ function renderLayout(content) {
                     <div class="topbar-actions">
                         ${roleSwitcher}
                         ${businessSwitcher}
-                        <button id="profileButton" class="icon-button profile-button" type="button" aria-label="Profile" title="Profile">
-                            <span class="profile-avatar">
-                                <svg viewBox="0 0 24 24" aria-hidden="true">
-                                    <circle cx="12" cy="8" r="4"></circle>
-                                    <path d="M4 21a8 8 0 0 1 16 0"></path>
-                                </svg>
-                            </span>
-                        </button>
+                        <div class="mobile-top-actions">
+                            ${overflowNavigation.length ? `
+                                <div class="mobile-menu-container">
+                                    <button id="mobileMenuButton" class="icon-button mobile-menu-button" type="button" aria-label="More sections" aria-expanded="false" aria-controls="mobileNavMenu">
+                                        ${iconSvg('menu')}
+                                    </button>
+                                    <div id="mobileNavMenu" class="mobile-nav-menu" aria-label="More sections" hidden>
+                                        <strong>More</strong>
+                                        ${overflowNavigation.map(([section, title]) => `
+                                            <button type="button" data-section="${section}">
+                                                ${iconSvg(section, 'nav-icon')}
+                                                <span>${title}</span>
+                                                ${section === 'notifications' ? `<span class="notification-count" ${unreadNotificationCount ? '' : 'hidden'}>${unreadNotificationCount}</span>` : ''}
+                                            </button>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                            ` : ''}
+                            <button id="profileButton" class="icon-button profile-button" type="button" aria-label="Profile" title="Profile">
+                                <span class="profile-avatar">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                                        <circle cx="12" cy="8" r="4"></circle>
+                                        <path d="M4 21a8 8 0 0 1 16 0"></path>
+                                    </svg>
+                                </span>
+                            </button>
+                        </div>
                     </div>
                 </header>
 
@@ -669,6 +771,15 @@ function renderLayout(content) {
             renderDashboard();
         });
     });
+
+    const mobileMenuButton = document.getElementById('mobileMenuButton');
+    const mobileNavMenu = document.getElementById('mobileNavMenu');
+    if (mobileMenuButton && mobileNavMenu) {
+        mobileMenuButton.addEventListener('click', () => {
+            mobileNavMenu.hidden = !mobileNavMenu.hidden;
+            mobileMenuButton.setAttribute('aria-expanded', String(!mobileNavMenu.hidden));
+        });
+    }
 
     document.getElementById('profileButton').addEventListener('click', () => {
         selectedProfilePage = 'home';
@@ -745,6 +856,10 @@ async function renderDashboard() {
     if (currentRole === 'customer') {
         if (selectedSection === 'orders') {
             await renderCustomerOrders();
+        } else if (selectedSection === 'directory') {
+            await renderVendorDirectory();
+        } else if (selectedSection === 'notifications') {
+            await renderNotifications();
         } else {
             await renderCustomerPortal();
         }
@@ -768,12 +883,29 @@ async function renderDashboard() {
         await renderDailyOrders();
         return;
     }
+    if (selectedSection === 'requests') {
+        await renderCustomerRequests();
+        return;
+    }
+    if (selectedSection === 'directory') {
+        await renderVendorDirectory();
+        return;
+    }
+    if (selectedSection === 'notifications') {
+        await renderNotifications();
+        return;
+    }
     if (selectedSection === 'sales') {
         await renderSales();
         return;
     }
     if (selectedSection === 'expenses') {
         await renderExpenses();
+        return;
+    }
+
+    if (currentBusinessRole === 'operations') {
+        await renderOperationsDashboard();
         return;
     }
 
@@ -800,19 +932,15 @@ async function renderDashboard() {
     const sales = salesResult.data || [];
     let profit = 0;
     if (sales.length) {
-        const { data: items, error } = await supabase
-            .from('sale_items')
-            .select('quantity, unit_cost, total_amount')
-            .eq('vendor_id', currentVendor.id)
-            .in('sale_id', sales.map(sale => sale.id));
+        const { data, error } = await supabase.rpc('get_realized_profit', {
+            p_vendor_id: currentVendor.id,
+            p_sale_ids: sales.map(sale => sale.id)
+        });
         if (error) {
             renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
             return;
         }
-        profit = (items || []).reduce((total, item) => {
-            if (item.unit_cost == null) return total;
-            return total + Number(item.total_amount) - Number(item.unit_cost) * Number(item.quantity);
-        }, 0);
+        profit = Number(data) || 0;
     }
 
     const investment = (purchasesResult.data || []).reduce(
@@ -858,8 +986,8 @@ async function renderDashboard() {
                 </select>
             </label>
         </div>
-        <p class="muted">${currentBusinessRole === 'staff'
-            ? `Staff access · ${escapeHtml(e164Phone(currentUser.phone) || 'verified account')}`
+        <p class="muted">${currentBusinessRole === 'manager'
+            ? `Business Manager · ${escapeHtml(e164Phone(currentUser.phone) || 'verified account')}`
             : `Welcome, ${escapeHtml(currentVendor.owner_name)}.`}</p>
 
         ${outstandingCustomers.length ? `
@@ -972,14 +1100,80 @@ async function renderDashboard() {
     });
 }
 
-async function renderProducts() {
-    const [productsResult, customersResult, pricesResult] = await Promise.all([
-        supabase.from('products').select('*').eq('vendor_id', currentVendor.id).order('created_at', { ascending: false }),
-        supabase.from('customers').select('id, name').eq('vendor_id', currentVendor.id).order('name'),
-        supabase.from('customer_product_prices')
-            .select('customer_id, product_id, price, customers(name), products(name)')
+async function renderOperationsDashboard() {
+    const today = localDateString(new Date());
+    const [productsResult, ordersResult, salesResult] = await Promise.all([
+        supabase.from('products')
+            .select('id', { count: 'exact', head: true })
+            .eq('vendor_id', currentVendor.id),
+        supabase.from('customer_orders')
+            .select('id', { count: 'exact', head: true })
             .eq('vendor_id', currentVendor.id)
-            .order('created_at', { ascending: false })
+            .eq('scheduled_for', today)
+            .neq('status', 'cancelled'),
+        supabase.from('sales')
+            .select('id, total_amount', { count: 'exact' })
+            .eq('vendor_id', currentVendor.id)
+            .eq('sale_date', today)
+    ]);
+    const failedResult = [productsResult, ordersResult, salesResult].find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
+        return;
+    }
+
+    const salesTotal = (salesResult.data || [])
+        .reduce((sum, sale) => sum + Number(sale.total_amount), 0);
+    renderLayout(`
+        <div class="section-heading dashboard-heading">
+            <div>
+                <h1>Today's operations</h1>
+                <p class="muted">${escapeHtml(today)} · Operations Staff access</p>
+            </div>
+        </div>
+        <div class="stats-grid">
+            <button type="button" class="stat-card dashboard-stat-card" data-dashboard-target="products">
+                <div class="stat-label">${iconSvg('products')}<span>Products in stock</span></div>
+                <strong>${productsResult.count ?? 0}</strong>
+            </button>
+            <button type="button" class="stat-card dashboard-stat-card" data-dashboard-target="orders">
+                <div class="stat-label">${iconSvg('orders')}<span>Today's orders</span></div>
+                <strong>${ordersResult.count ?? 0}</strong>
+            </button>
+            <button type="button" class="stat-card dashboard-stat-card" data-dashboard-target="sales">
+                <div class="stat-label">${iconSvg('sales')}<span>Today's sales</span></div>
+                <strong>${formatMoney(salesTotal)}</strong>
+            </button>
+        </div>
+        <section class="panel">
+            <h3>Daily work</h3>
+            <p class="muted">Check stock, update today’s order statuses, or record a sale. Purchase amounts, profit and older sales are restricted to the owner and manager.</p>
+            <button class="primary-button" type="button" data-dashboard-target="sales">Record a sale</button>
+        </section>
+    `);
+    document.querySelectorAll('[data-dashboard-target]').forEach(button => {
+        button.addEventListener('click', () => {
+            selectedSection = button.dataset.dashboardTarget;
+            dashboardDrilldown = null;
+            renderDashboard();
+        });
+    });
+}
+
+async function renderProducts() {
+    const canManageProducts = currentBusinessRole !== 'operations';
+    const [productsResult, customersResult, pricesResult] = await Promise.all([
+        supabase.from('products').select('id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at')
+            .eq('vendor_id', currentVendor.id).order('created_at', { ascending: false }),
+        canManageProducts
+            ? supabase.from('customers').select('id, name').eq('vendor_id', currentVendor.id).order('name')
+            : Promise.resolve({ data: [], error: null }),
+        canManageProducts
+            ? supabase.from('customer_product_prices')
+                .select('customer_id, product_id, price, customers(name), products(name)')
+                .eq('vendor_id', currentVendor.id)
+                .order('created_at', { ascending: false })
+            : Promise.resolve({ data: [], error: null })
     ]);
     const failedResult = [productsResult, customersResult, pricesResult]
         .find(result => result.error);
@@ -995,21 +1189,21 @@ async function renderProducts() {
     renderLayout(`
         <div class="section-heading">
             <div>
-                <h1>Products</h1>
-                <p class="muted">Manage your product list.</p>
+                <h1>${canManageProducts ? 'Products' : 'Current stock'}</h1>
+                <p class="muted">${canManageProducts ? 'Manage your product list.' : 'Stock levels for your business. Product details and purchase costs are managed by an owner or manager.'}</p>
             </div>
         </div>
 
-        ${dashboardDrilldown?.section === 'products' ? '' : `<form id="productForm" class="panel inline-form">
+        ${canManageProducts && dashboardDrilldown?.section !== 'products' ? `<form id="productForm" class="panel inline-form">
             <input id="productName" placeholder="Product name" required>
             <input id="productUnit" placeholder="Unit (packet, litre)" value="packet">
             <input id="productPrice" type="number" min="0" step="0.01"
                 placeholder="Default selling price" required>
             <p class="form-hint">Stock and average purchase cost are updated through Stock purchases.</p>
             <button class="primary-button" type="submit">Add product</button>
-        </form>`}
+        </form>` : ''}
 
-        ${dashboardDrilldown?.section === 'products' ? '' : `<form id="customerPriceForm" class="panel transaction-form">
+        ${canManageProducts && dashboardDrilldown?.section !== 'products' ? `<form id="customerPriceForm" class="panel transaction-form">
             <h3>Customer-specific prices</h3>
             <p class="muted">Set an individual price for a customer and product. Sales use this price automatically; otherwise the default price applies.</p>
             ${customers.length && data.length ? `
@@ -1025,26 +1219,28 @@ async function renderProducts() {
                     <label>Customer selling price<input id="customerPrice" type="number" min="0" step="0.01" required></label>
                 </div>
                 <button class="primary-button" type="submit">Save customer price</button>
+                <button id="cancelCustomerPriceEdit" class="secondary-button" type="button" hidden>Cancel edit</button>
             ` : '<p class="form-hint">Add at least one product and customer to set a customer-specific price.</p>'}
-        </form>`}
+        </form>` : ''}
 
-        <div class="panel">
+        ${canManageProducts ? `<div class="panel">
             <h3>Customer price list (${customerPrices.length})</h3>
             ${customerPrices.length ? `
                 <div class="table-wrap">
                     <table>
-                        <thead><tr><th>Customer</th><th>Product</th><th>Price</th></tr></thead>
+                        <thead><tr><th>Customer</th><th>Product</th><th>Price</th><th>Action</th></tr></thead>
                         <tbody>${customerPrices.map(rule => `
                             <tr>
                                 <td>${escapeHtml(rule.customers?.name || 'Customer')}</td>
                                 <td>${escapeHtml(rule.products?.name || 'Product')}</td>
                                 <td>${formatMoney(rule.price)}</td>
+                                <td>${dashboardDrilldown?.section === 'products' ? '' : `<button class="text-button" type="button" data-edit-customer-price="${rule.customer_id}:${rule.product_id}">Edit price</button>`}</td>
                             </tr>
                         `).join('')}</tbody>
                     </table>
                 </div>
             ` : '<p class="muted">No customer-specific prices yet.</p>'}
-        </div>
+        </div>` : ''}
 
         <div class="panel">
             <h3>Product list (${data.length})</h3>
@@ -1113,6 +1309,28 @@ async function renderProducts() {
             await renderProducts();
         });
     }
+    document.querySelectorAll('[data-edit-customer-price]').forEach(button => {
+        button.addEventListener('click', () => {
+            const rule = customerPrices.find(item =>
+                `${item.customer_id}:${item.product_id}` === button.dataset.editCustomerPrice
+            );
+            if (!rule || !customerPriceForm) return;
+            document.getElementById('priceCustomer').value = rule.customer_id;
+            document.getElementById('priceProduct').value = rule.product_id;
+            document.getElementById('customerPrice').value = rule.price;
+            const submitButton = customerPriceForm?.querySelector('[type="submit"]');
+            if (submitButton) submitButton.textContent = 'Update customer price';
+            document.getElementById('cancelCustomerPriceEdit').hidden = false;
+            customerPriceForm?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+    });
+    document.getElementById('cancelCustomerPriceEdit')?.addEventListener('click', () => {
+        document.getElementById('priceCustomer').value = '';
+        document.getElementById('priceProduct').value = '';
+        document.getElementById('customerPrice').value = '';
+        customerPriceForm.querySelector('[type="submit"]').textContent = 'Save customer price';
+        document.getElementById('cancelCustomerPriceEdit').hidden = true;
+    });
 }
 
 async function renderCustomers() {
@@ -1126,6 +1344,7 @@ async function renderCustomers() {
         renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
         return;
     }
+    const customerToEdit = data.find(customer => customer.id === editingCustomerId);
 
     renderLayout(`
         <div class="section-heading">
@@ -1136,13 +1355,15 @@ async function renderCustomers() {
         </div>
 
         ${dashboardDrilldown?.section === 'customers' ? '' : `<form id="customerForm" class="panel inline-form">
-            <input id="customerName" placeholder="Customer name" required>
-            <input id="customerPhone" type="tel" placeholder="Verified mobile, e.g. +919876543210" required>
+            <input id="customerName" placeholder="Customer name" value="${escapeHtml(customerToEdit?.name || '')}" required>
+            <input id="customerPhone" type="tel" placeholder="Verified mobile, e.g. +919876543210" value="${escapeHtml(customerToEdit?.phone || '')}" required>
             <select id="billingCycle">
-                <option value="daily">Daily billing</option>
-                <option value="monthly">Monthly billing</option>
+                <option value="daily" ${customerToEdit?.billing_cycle === 'daily' ? 'selected' : ''}>Daily billing</option>
+                <option value="weekly" ${customerToEdit?.billing_cycle === 'weekly' ? 'selected' : ''}>Weekly billing</option>
+                <option value="monthly" ${customerToEdit?.billing_cycle === 'monthly' ? 'selected' : ''}>Monthly billing</option>
             </select>
-            <button class="primary-button" type="submit">Add customer</button>
+            <button class="primary-button" type="submit">${customerToEdit ? 'Save customer changes' : 'Add customer'}</button>
+            ${customerToEdit ? '<button id="cancelCustomerEdit" class="secondary-button" type="button">Cancel edit</button>' : ''}
         </form>`}
 
         <div class="panel">
@@ -1151,7 +1372,7 @@ async function renderCustomers() {
                 <div class="table-wrap">
                     <table>
                         <thead>
-                            <tr><th>Name</th><th>Phone</th><th>Billing</th></tr>
+                            <tr><th>Name</th><th>Phone</th><th>Billing</th><th>Action</th></tr>
                         </thead>
                         <tbody>
                             ${data.map(customer => `
@@ -1163,7 +1384,8 @@ async function renderCustomers() {
                                         </button>
                                     </td>
                                     <td>${escapeHtml(customer.phone || '-')}</td>
-                                    <td>${escapeHtml(customer.billing_cycle)}</td>
+                                    <td>${escapeHtml(customer.billing_cycle.charAt(0).toUpperCase() + customer.billing_cycle.slice(1))}</td>
+                                    <td><button class="text-button" type="button" data-edit-customer="${customer.id}">Edit</button></td>
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -1191,13 +1413,33 @@ async function renderCustomers() {
             return;
         }
 
-        const { error } = await supabase.from('customers').insert(customer);
+        const { error } = customerToEdit
+            ? await supabase.from('customers').update({
+                name: customer.name,
+                phone: customer.phone,
+                billing_cycle: customer.billing_cycle
+            }).eq('id', customerToEdit.id).eq('vendor_id', currentVendor.id)
+            : await supabase.from('customers').insert(customer);
 
         if (error) {
             showMessage(readableError(error), 'error');
             return;
         }
 
+        editingCustomerId = null;
+        await renderCustomers();
+    });
+
+    document.querySelectorAll('[data-edit-customer]').forEach(button => {
+        button.addEventListener('click', async () => {
+            editingCustomerId = button.dataset.editCustomer;
+            dashboardDrilldown = null;
+            await renderCustomers();
+            document.getElementById('customerName')?.focus();
+        });
+    });
+    document.getElementById('cancelCustomerEdit')?.addEventListener('click', async () => {
+        editingCustomerId = null;
         await renderCustomers();
     });
 
@@ -1325,8 +1567,7 @@ async function renderPurchases() {
     }
 
     const [productsResult, purchasesResult] = await Promise.all([
-        supabase.from('products').select('id, name, unit, cost_price, current_stock')
-            .eq('vendor_id', currentVendor.id).order('name'),
+        supabase.rpc('get_purchase_catalog', { p_vendor_id: currentVendor.id }),
         purchasesQuery.limit(50)
     ]);
 
@@ -1588,6 +1829,7 @@ function bindCustomerAutocomplete(customers, onSelect) {
 }
 
 async function renderSales() {
+    const isOperationsStaff = currentBusinessRole === 'operations';
     const customerId = dashboardDrilldown?.section === 'sales'
         ? dashboardDrilldown.customerId
         : null;
@@ -1608,6 +1850,9 @@ async function renderSales() {
         }
     }
     if (customerId) salesQuery = salesQuery.eq('customer_id', customerId);
+    if (isOperationsStaff) {
+        salesQuery = salesQuery.eq('sale_date', localDateString(new Date()));
+    }
 
     const [productsResult, customersResult, salesResult, customerPricesResult] = await Promise.all([
         supabase.from('products').select('id, name, unit, selling_price, current_stock')
@@ -1639,14 +1884,16 @@ async function renderSales() {
         <div class="section-heading">
             <div>
                 ${customerId ? '<button id="backToCustomers" class="secondary-button customer-bills-back" type="button">Back to customers</button>' : ''}
-                <h1>${customerId
+                <h1>${isOperationsStaff ? 'Record a sale' : customerId
                     ? `Bills for ${escapeHtml(selectedCustomer?.name || 'customer')}`
                     : dashboardDrilldown?.section === 'sales' && dashboardDrilldown.filter === 'unpaid'
                     ? `Unpaid bills (${salesResult.count ?? sales.length})`
                     : dashboardDrilldown?.section === 'sales' && dashboardDrilldown.filter === 'payments'
                         ? `Sales with payments (${salesResult.count ?? sales.length})`
                         : `Sales and bills (${salesResult.count ?? sales.length})`}</h1>
-                <p class="muted">${customerId
+                <p class="muted">${isOperationsStaff
+                    ? 'Record today’s sale. Older sales and profit reports are available to the owner and manager.'
+                    : customerId
                     ? `${salesResult.count ?? sales.length} bills · ${escapeHtml(selectedCustomer?.phone || 'No phone number on file')}`
                     : dashboardDrilldown?.section === 'sales'
                     ? dashboardDrilldown.allTime
@@ -1658,7 +1905,11 @@ async function renderSales() {
         ${dashboardDrilldown?.section === 'sales' ? '' : products.length && customers.length ? `
             <form id="saleForm" class="panel transaction-form">
                 <div class="form-grid">
-                    ${dateFieldMarkup('saleDate', 'Sale date')}
+                    ${dateFieldMarkup(
+                        'saleDate', 'Sale date', localDateString(new Date()),
+                        isOperationsStaff ? localDateString(new Date()) : '',
+                        isOperationsStaff ? localDateString(new Date()) : ''
+                    )}
                     <label>Customer
                         <div class="customer-autocomplete">
                             <input id="saleCustomerSearch" type="search" role="combobox"
@@ -1690,7 +1941,7 @@ async function renderSales() {
             </form>
         ` : '<div class="panel"><p>Add at least one product and one customer before recording a sale.</p></div>'}
         <div class="panel">
-            <h3>Recent bills (${salesResult.count ?? sales.length})</h3>
+            <h3>${isOperationsStaff ? 'Today’s bills' : 'Recent bills'} (${salesResult.count ?? sales.length})</h3>
             ${sales.length ? `
                 <div class="transaction-list">
                     ${sales.map(sale => {
@@ -1710,7 +1961,7 @@ async function renderSales() {
                                 <ul>${(sale.sale_items || []).map(item => `
                                     <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
                                 `).join('')}</ul>
-                                ${sale.payment_status !== 'paid' ? `
+                                ${!isOperationsStaff && sale.payment_status !== 'paid' ? `
                                     <button class="secondary-button payment-confirm-button" data-confirm-sale="${sale.id}" type="button" aria-label="${paymentStatus.className === 'partial' ? 'Confirm remaining payment received' : 'Confirm payment received'}">
                                         ${iconSvg('wallet', 'payment-confirm-icon')}
                                         <span class="payment-confirm-label">${paymentStatus.className === 'partial' ? 'Confirm remaining payment received' : 'Confirm payment received'}</span>
@@ -1953,8 +2204,8 @@ async function renderCustomerOrders() {
         supabase.from('customer_orders')
             .select('id, vendor_id, customer_id, scheduled_for, location_label, location_address, latitude, longitude, status, vendors(business_name), customer_order_items(quantity, unit_price, total_amount, products(name, unit))')
             .in('customer_id', customerIds)
-            .gte('scheduled_for', today)
-            .order('scheduled_for'),
+            .order('scheduled_for', { ascending: false })
+            .limit(100),
         supabase.from('customer_order_schedules')
             .select('id, vendor_id, customer_id, starts_on, active, vendors(business_name), customer_locations(label, address), customer_order_schedule_items(quantity, unit_price, products(name, unit))')
             .in('customer_id', customerIds)
@@ -2058,13 +2309,13 @@ async function renderCustomerOrders() {
         </form>
 
         <section class="panel">
-            <h3>Upcoming orders</h3>
+            <h3>Order history and status</h3>
             ${orders.length ? `<div class="customer-order-list">${orders.map(order => {
                 const total = (order.customer_order_items || []).reduce((sum, item) => sum + Number(item.total_amount), 0);
                 return `<article class="customer-order-card">
                     <div class="sale-card-heading">
                         <div><strong>${escapeHtml(order.vendors?.business_name || 'Business')}</strong><span>${escapeHtml(order.scheduled_for)} · ${escapeHtml(order.location_label)}</span></div>
-                        <span class="order-status ${escapeHtml(order.status)}">${escapeHtml(order.status)}</span>
+                        ${orderStatusMarkup(order.status)}
                     </div>
                     <ul>${(order.customer_order_items || []).map(item => `
                         <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
@@ -2083,7 +2334,7 @@ async function renderCustomerOrders() {
                 <article class="customer-order-card">
                     <div class="sale-card-heading">
                         <div><strong>${escapeHtml(schedule.vendors?.business_name || 'Business')}</strong><span>Every day from ${escapeHtml(schedule.starts_on)} · ${escapeHtml(schedule.customer_locations?.label || 'Delivery location')}</span></div>
-                        <span class="order-status ${schedule.active ? 'active' : 'cancelled'}">${schedule.active ? 'Active' : 'Cancelled'}</span>
+                        ${orderStatusMarkup(schedule.active ? 'active' : 'cancelled')}
                     </div>
                     <ul>${(schedule.customer_order_schedule_items || []).map(item => `
                         <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
@@ -2293,18 +2544,21 @@ async function renderCustomerOrders() {
 }
 
 async function renderDailyOrders() {
-    const minimumDate = localDateString(new Date());
-    if (!selectedVendorOrdersDate || selectedVendorOrdersDate < minimumDate) {
-        selectedVendorOrdersDate = minimumDate;
+    const today = localDateString(new Date());
+    const isOperationsStaff = currentBusinessRole === 'operations';
+    if (!selectedVendorOrdersDate || (isOperationsStaff && selectedVendorOrdersDate !== today)) {
+        selectedVendorOrdersDate = today;
     }
     const orderDate = selectedVendorOrdersDate;
-    const { error: materializeError } = await supabase.rpc('materialize_customer_orders', {
-        p_vendor_id: currentVendor.id,
-        p_order_date: orderDate
-    });
-    if (materializeError) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(materializeError))}</p>`);
-        return;
+    if (orderDate >= today) {
+        const { error: materializeError } = await supabase.rpc('materialize_customer_orders', {
+            p_vendor_id: currentVendor.id,
+            p_order_date: orderDate
+        });
+        if (materializeError) {
+            renderLayout(`<p class="error-text">${escapeHtml(readableError(materializeError))}</p>`);
+            return;
+        }
     }
     const { data: orders, error } = await supabase.from('customer_orders')
         .select('id, scheduled_for, location_label, location_address, latitude, longitude, status, customers(name, phone), customer_order_items(quantity, unit_price, total_amount, products(name, unit))')
@@ -2320,16 +2574,20 @@ async function renderDailyOrders() {
         <div class="section-heading daily-orders-heading">
             <div>
                 <h1>Daily orders</h1>
-                <p class="muted">Customer orders and daily routines for the selected delivery date.</p>
+                <p class="muted">${isOperationsStaff ? 'Today’s orders only.' : 'Customer orders by delivery date, including previous deliveries.'}</p>
             </div>
-            ${dateFieldMarkup('vendorOrdersDate', 'Delivery date', orderDate)}
+            ${dateFieldMarkup(
+                'vendorOrdersDate', 'Delivery date', orderDate,
+                isOperationsStaff ? today : '',
+                isOperationsStaff ? today : ''
+            )}
         </div>
         ${orders?.length ? `<div class="customer-order-list">${orders.map(order => {
             const total = (order.customer_order_items || []).reduce((sum, item) => sum + Number(item.total_amount), 0);
             return `<article class="panel vendor-order-card">
                 <div class="sale-card-heading">
                     <div><strong>${escapeHtml(order.customers?.name || 'Customer')}</strong><span>${escapeHtml(order.customers?.phone || '')} · ${escapeHtml(order.location_label)}</span></div>
-                    <span class="order-status ${escapeHtml(order.status)}">${escapeHtml(order.status)}</span>
+                    ${orderStatusMarkup(order.status)}
                 </div>
                 <ul>${(order.customer_order_items || []).map(item => `
                     <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
@@ -2340,7 +2598,7 @@ async function renderDailyOrders() {
                 </div>
                 <div class="order-action-row">
                     ${order.status === 'pending' ? `<button class="secondary-button" type="button" data-order-status="accepted" data-order-id="${order.id}">Accept order</button>` : ''}
-                    ${order.status === 'accepted' ? `<button class="primary-button" type="button" data-order-status="completed" data-order-id="${order.id}">Mark completed</button>` : ''}
+                    ${order.status === 'accepted' ? `<button class="primary-button" type="button" data-order-status="completed" data-order-id="${order.id}">Mark delivered</button>` : ''}
                     ${!['completed', 'cancelled'].includes(order.status) ? `<button class="text-button" type="button" data-order-status="cancelled" data-order-id="${order.id}">Cancel</button>` : ''}
                 </div>
             </article>`;
@@ -2366,16 +2624,289 @@ async function renderDailyOrders() {
     });
 }
 
+async function renderVendorDirectory() {
+    const [vendorsResult, requestsResult] = await Promise.all([
+        supabase.from('customer_vendor_directory')
+            .select('id, business_name, business_description, address, phone, upi_id, razorpay_enabled')
+            .order('business_name'),
+        supabase.from('customer_vendor_requests')
+            .select('vendor_id, status')
+            .eq('user_id', currentUser.id)
+    ]);
+    const failedResult = [vendorsResult, requestsResult].find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
+        return;
+    }
+
+    const linkedVendors = new Set(currentCustomerRecords.map(record => record.vendor_id));
+    const requests = new Map((requestsResult.data || []).map(request => [request.vendor_id, request.status]));
+    const defaultName = currentUser.user_metadata?.full_name
+        || currentUser.user_metadata?.name
+        || currentCustomerRecords[0]?.name
+        || '';
+    renderLayout(`
+        <div class="section-heading">
+            <div>
+                <h1>Find a business</h1>
+                <p class="muted">Browse businesses, contact them, or request a customer account.</p>
+            </div>
+        </div>
+        <div id="message" class="message" hidden></div>
+        <label class="directory-name-field">Your name
+            <input id="directoryCustomerName" value="${escapeHtml(defaultName)}" autocomplete="name" required>
+        </label>
+        <div class="vendor-directory-list">
+            ${(vendorsResult.data || []).map(vendor => {
+                const requestStatus = requests.get(vendor.id);
+                const linked = linkedVendors.has(vendor.id);
+                return `<article class="panel vendor-directory-card">
+                    <div class="sale-card-heading">
+                        <div>
+                            <strong>${escapeHtml(vendor.business_name)}</strong>
+                            ${vendor.address ? `<span>${escapeHtml(vendor.address)}</span>` : ''}
+                        </div>
+                        ${linked
+                            ? '<span class="order-status active">Connected</span>'
+                            : requestStatus === 'pending'
+                                ? '<span class="order-status pending">Request sent</span>'
+                                : requestStatus === 'accepted'
+                                    ? '<span class="order-status active">Connected</span>'
+                                    : ''}
+                    </div>
+                    ${vendor.business_description ? `<p>${escapeHtml(vendor.business_description)}</p>` : '<p class="muted">This business has not added a description yet.</p>'}
+                    ${vendorContactMarkup(vendor)}
+                    ${!linked && requestStatus !== 'pending' && requestStatus !== 'accepted'
+                        ? `<button class="primary-button" type="button" data-request-vendor="${vendor.id}">Request to connect</button>`
+                        : ''}
+                    ${!vendor.razorpay_enabled ? '<p class="form-hint">Online payments are not enabled for this business. Contact them to arrange payment or confirm an offline payment.</p>' : ''}
+                </article>`;
+            }).join('')}
+        </div>
+        ${(vendorsResult.data || []).length ? '' : '<div class="panel"><p class="muted">No businesses are listed yet.</p></div>'}
+    `);
+
+    document.querySelectorAll('[data-request-vendor]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const requestedName = document.getElementById('directoryCustomerName').value.trim();
+            if (!requestedName) {
+                showMessage('Enter your name before sending a request.', 'error');
+                document.getElementById('directoryCustomerName').focus();
+                return;
+            }
+            button.disabled = true;
+            const { error } = await supabase.rpc('request_to_join_vendor', {
+                p_vendor_id: button.dataset.requestVendor,
+                p_requested_name: requestedName
+            });
+            if (error) {
+                showMessage(readableError(error), 'error');
+                button.disabled = false;
+                return;
+            }
+            await loadApplication('customer');
+            selectedSection = 'directory';
+            await renderVendorDirectory();
+            showMessage('Request sent. The business will notify you after reviewing it.');
+        });
+    });
+}
+
+async function renderCustomerRequests() {
+    const { data: requests, error } = await supabase.from('customer_vendor_requests')
+        .select('id, requested_name, verified_phone, status, created_at')
+        .eq('vendor_id', currentVendor.id)
+        .eq('status', 'pending')
+        .order('created_at', { ascending: false });
+    if (error) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+        return;
+    }
+
+    renderLayout(`
+        <div class="section-heading">
+            <div>
+                <h1>Customer requests</h1>
+                <p class="muted">Review connection requests before linking a customer to this business.</p>
+            </div>
+        </div>
+        <div id="message" class="message" hidden></div>
+        ${requests?.length ? `<div class="customer-order-list">${requests.map(request => `
+            <article class="panel customer-request-card">
+                <div>
+                    <strong>${escapeHtml(request.requested_name)}</strong>
+                    <span>${escapeHtml(request.verified_phone)} · ${escapeHtml(new Date(request.created_at).toLocaleDateString())}</span>
+                </div>
+                <div class="order-action-row">
+                    <button class="primary-button" type="button" data-approve-request="${request.id}">Approve and link</button>
+                    <button class="text-button" type="button" data-decline-request="${request.id}">Decline</button>
+                </div>
+            </article>
+        `).join('')}</div>` : '<div class="panel"><p class="muted">There are no pending customer requests.</p></div>'}
+    `);
+
+    const processRequest = async (id, action) => {
+        const { error: actionError } = await supabase.rpc(action, { p_request_id: id });
+        if (actionError) {
+            showMessage(readableError(actionError), 'error');
+            return;
+        }
+        const { count, error: notificationCountError } = await supabase
+            .from('notifications')
+            .select('id', { count: 'exact', head: true })
+            .is('read_at', null);
+        if (notificationCountError) {
+            await renderCustomerRequests();
+            showMessage(`Request processed, but the notification count could not be refreshed: ${readableError(notificationCountError)}`, 'error');
+            return;
+        }
+        unreadNotificationCount = count || 0;
+        await renderCustomerRequests();
+        showMessage(action === 'approve_customer_vendor_request'
+            ? 'Customer approved and linked. They have been notified.'
+            : 'Request declined. The customer has been notified.');
+    };
+    document.querySelectorAll('[data-approve-request]').forEach(button => {
+        button.addEventListener('click', () => processRequest(
+            button.dataset.approveRequest, 'approve_customer_vendor_request'
+        ));
+    });
+    document.querySelectorAll('[data-decline-request]').forEach(button => {
+        button.addEventListener('click', () => processRequest(
+            button.dataset.declineRequest, 'decline_customer_vendor_request'
+        ));
+    });
+}
+
+async function renderNotifications() {
+    const { data: notifications, error } = await supabase.from('notifications')
+        .select('id, vendor_id, type, title, body, data, created_at, read_at')
+        .order('created_at', { ascending: false })
+        .limit(100);
+    if (error) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+        return;
+    }
+
+    const unread = (notifications || []).filter(notification => !notification.read_at);
+    unreadNotificationCount = unread.length;
+    renderLayout(`
+        <div class="section-heading notification-heading">
+            <div>
+                <h1>Notifications</h1>
+                <p class="muted">${unread.length ? `${unread.length} unread notification${unread.length === 1 ? '' : 's'}.` : 'You are all caught up.'}</p>
+            </div>
+            <div class="notification-actions ${unread.length ? 'has-mark-all' : 'alerts-only'}">
+                <button id="enableBrowserNotifications" class="secondary-button" type="button">Enable browser alerts</button>
+                ${unread.length ? '<button id="markAllNotificationsRead" class="secondary-button" type="button">Mark all read</button>' : ''}
+            </div>
+        </div>
+        <div id="message" class="message" hidden></div>
+        ${notifications?.length ? `<div class="notification-list">${notifications.map(notification => `
+            <article class="panel notification-card ${notification.read_at ? 'read' : 'unread'}">
+                <div>
+                    <strong>${escapeHtml(notification.title)}</strong>
+                    <p>${escapeHtml(notification.body)}</p>
+                    <small>${escapeHtml(new Date(notification.created_at).toLocaleString())}</small>
+                </div>
+                ${notification.read_at ? '' : `<button class="text-button" type="button" data-mark-notification="${notification.id}">Mark read</button>`}
+            </article>
+        `).join('')}</div>` : '<div class="panel"><p class="muted">Notifications about orders, requests and payments will appear here.</p></div>'}
+    `);
+
+    const markRead = async ids => {
+        const { error: updateError } = await supabase.from('notifications')
+            .update({ read_at: new Date().toISOString() })
+            .in('id', ids)
+            .is('read_at', null);
+        if (updateError) {
+            showMessage(readableError(updateError), 'error');
+            return;
+        }
+        await renderNotifications();
+    };
+    document.querySelectorAll('[data-mark-notification]').forEach(button => {
+        button.addEventListener('click', () => markRead([button.dataset.markNotification]));
+    });
+    document.getElementById('markAllNotificationsRead')?.addEventListener('click', async () => {
+        const { error: updateError } = await supabase.from('notifications')
+            .update({ read_at: new Date().toISOString() })
+            .eq('recipient_user_id', currentUser.id)
+            .is('read_at', null);
+        if (updateError) {
+            showMessage(readableError(updateError), 'error');
+            return;
+        }
+        await renderNotifications();
+    });
+    document.getElementById('enableBrowserNotifications').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        if (import.meta.env.MODE === 'development') {
+            showMessage('Browser push setup is available on the deployed HTTPS app, not the Vite development server.', 'error');
+            return;
+        }
+        const applicationServerKey = import.meta.env.VITE_VAPID_PUBLIC_KEY;
+        if (!applicationServerKey) {
+            showMessage('Browser push is not configured. Add VITE_VAPID_PUBLIC_KEY and deploy again.', 'error');
+            return;
+        }
+        if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
+            showMessage('This browser does not support push notifications.', 'error');
+            return;
+        }
+
+        button.disabled = true;
+        try {
+            const permission = await Notification.requestPermission();
+            if (permission !== 'granted') throw new Error('Allow notifications in your browser settings to enable push alerts.');
+            const registration = await navigator.serviceWorker.ready;
+            const subscription = await registration.pushManager.getSubscription()
+                || await registration.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: vapidApplicationKey(applicationServerKey)
+                });
+            const { error: saveError } = await supabase.from('push_subscriptions').upsert({
+                user_id: currentUser.id,
+                endpoint: subscription.endpoint,
+                subscription: subscription.toJSON(),
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'endpoint' });
+            if (saveError) throw new Error(readableError(saveError));
+            showMessage('Browser push alerts are enabled for this device.');
+            button.textContent = 'Browser alerts enabled';
+        } catch (error) {
+            showMessage(error.message || 'Could not enable browser push notifications.', 'error');
+        } finally {
+            button.disabled = false;
+        }
+    });
+}
+
 async function renderCustomerPortal() {
     const customerIds = currentCustomerRecords.map(customer => customer.id);
     if (!customerIds.length) {
-        renderLayout('<p class="muted">No business has linked a bill to your phone number yet.</p>');
+        renderLayout(`
+            <div class="section-heading">
+                <div>
+                    <h1>My bills</h1>
+                    <p class="muted">Connect with a business to place orders and receive bills.</p>
+                </div>
+            </div>
+            <div class="panel">
+                <p>No businesses are linked yet. Find a business and send a connection request.</p>
+                <button class="primary-button" id="findBusinessButton" type="button">Find businesses</button>
+            </div>
+        `);
+        document.getElementById('findBusinessButton').addEventListener('click', () => {
+            selectedSection = 'directory';
+            renderDashboard();
+        });
         return;
     }
 
     const { data: sales, error } = await supabase
         .from('sales')
-        .select('id, vendor_id, sale_date, total_amount, paid_amount, payment_status, vendors(business_name, upi_id, phone, bank_account_name, bank_account_number, bank_ifsc), sale_items(quantity, unit_price, total_amount, products(name, unit))')
+        .select('id, vendor_id, sale_date, total_amount, paid_amount, payment_status, vendors(business_name, upi_id, phone, bank_account_name, bank_account_number, bank_ifsc, razorpay_enabled), sale_items(quantity, unit_price, total_amount, products(name, unit))')
         .in('customer_id', customerIds)
         .order('sale_date', { ascending: false });
 
@@ -2384,14 +2915,20 @@ async function renderCustomerPortal() {
         return;
     }
 
+    const filteredSales = (sales || []).filter(sale =>
+        (!selectedBillStartDate || sale.sale_date >= selectedBillStartDate)
+        && (!selectedBillEndDate || sale.sale_date <= selectedBillEndDate)
+        && (!selectedBillVendorId || sale.vendor_id === selectedBillVendorId)
+    );
     const outstandingByVendor = new Map();
-    for (const sale of sales || []) {
+    for (const sale of filteredSales) {
         const due = Math.max(0, Number(sale.total_amount) - Number(sale.paid_amount));
         if (!due) continue;
         const group = outstandingByVendor.get(sale.vendor_id) || {
             vendor: sale.vendors || {},
             saleIds: [],
-            due: 0
+            due: 0,
+            razorpayEnabled: Boolean(sale.vendors?.razorpay_enabled)
         };
         group.saleIds.push(sale.id);
         group.due += due;
@@ -2402,23 +2939,43 @@ async function renderCustomerPortal() {
         <h1>My bills</h1>
         <p class="muted">Signed in with ${escapeHtml(e164Phone(currentUser.phone) || 'your verified phone number')}.</p>
         <div id="message" class="message" hidden></div>
+        <form id="billRangeForm" class="panel bill-range-form">
+            <h3>Choose bills by business and date</h3>
+            <div class="form-grid">
+                <label>Business
+                    <select id="billRangeVendor">
+                        <option value="">All businesses</option>
+                        ${currentCustomerRecords.map(customer => `
+                            <option value="${customer.vendor_id}" ${selectedBillVendorId === customer.vendor_id ? 'selected' : ''}>
+                                ${escapeHtml(customer.vendors?.business_name || 'Business')}
+                            </option>
+                        `).join('')}
+                    </select>
+                </label>
+                <label>From date<input id="billRangeStart" type="date" value="${escapeHtml(selectedBillStartDate)}"></label>
+                <label>To date<input id="billRangeEnd" type="date" value="${escapeHtml(selectedBillEndDate)}"></label>
+            </div>
+            <button class="secondary-button" type="submit">Show bills</button>
+        </form>
         ${outstandingByVendor.size ? `
             <section class="panel pay-all-panel">
-                <h3>Pay outstanding bills</h3>
-                <p class="muted">Pay one bill at a time or settle all unpaid bills with each business.</p>
+                <h3>Pay selected outstanding bills</h3>
+                <p class="muted">Pay a single bill or settle all outstanding bills in the selected business and date range.</p>
                 <div class="customer-order-list">
                     ${[...outstandingByVendor.entries()].map(([vendorId, group]) => `
                         <div class="pay-all-row">
                             <span><strong>${escapeHtml(group.vendor.business_name || 'Business')}</strong><small>${group.saleIds.length} ${group.saleIds.length === 1 ? 'bill' : 'bills'} · ${formatMoney(group.due)}</small></span>
-                            <button class="primary-button" type="button" data-pay-vendor="${vendorId}">Pay all with Razorpay UPI</button>
+                            ${group.razorpayEnabled
+                                ? `<button class="primary-button" type="button" data-pay-vendor="${vendorId}">Pay all with Razorpay UPI</button>`
+                                : '<span class="form-hint">Online payment is not enabled. Contact the business to arrange payment.</span>'}
                         </div>
                     `).join('')}
                 </div>
             </section>
-        ` : ''}
-        ${sales?.length ? `
+        ` : '<div class="panel"><p class="muted">No unpaid bills match this selection.</p></div>'}
+        ${filteredSales.length ? `
             <div class="transaction-list">
-                ${sales.map(sale => {
+                ${filteredSales.map(sale => {
                     const vendor = sale.vendors || {};
                     const dueAmount = Math.max(0, Number(sale.total_amount) - Number(sale.paid_amount));
                     const paymentLink = upiPaymentLink(sale, vendor, dueAmount);
@@ -2441,15 +2998,17 @@ async function renderCustomerPortal() {
                             `).join('')}</ul>
                             ${dueAmount > 0 ? `
                                 <p class="bill-due">Due: <strong>${formatMoney(dueAmount)}</strong></p>
-                                <button class="primary-button razorpay-pay-button" type="button"
-                                    data-pay-bill="${sale.id}" data-vendor-id="${sale.vendor_id}">Pay this bill with Razorpay UPI</button>
+                                ${vendor.razorpay_enabled
+                                    ? `<button class="primary-button razorpay-pay-button" type="button"
+                                        data-pay-bill="${sale.id}" data-vendor-id="${sale.vendor_id}">Pay this bill with Razorpay UPI</button>`
+                                    : '<p class="form-hint">This business has not enabled online payments. Contact them to update the bill, or ask them to mark it paid if you already paid offline.</p>'}
                                 ${paymentLink ? `<a class="text-button upi-fallback" href="${escapeHtml(paymentLink)}">Or pay directly with UPI</a>` : ''}
                             ` : ''}
                         </article>
                     `;
                 }).join('')}
             </div>
-        ` : '<div class="panel"><p>No bills yet. Bills from your linked businesses will appear here.</p></div>'}
+        ` : '<div class="panel"><p>No bills match this business/date selection.</p></div>'}
         <div class="panel">
             <h3>Linked businesses</h3>
             <ul class="business-list">${currentCustomerRecords.map(customer => `
@@ -2460,6 +3019,20 @@ async function renderCustomerPortal() {
             `).join('')}</ul>
         </div>
     `);
+
+    document.getElementById('billRangeForm').addEventListener('submit', event => {
+        event.preventDefault();
+        const start = document.getElementById('billRangeStart').value;
+        const end = document.getElementById('billRangeEnd').value;
+        if (start && end && start > end) {
+            showMessage('The start date must be on or before the end date.', 'error');
+            return;
+        }
+        selectedBillVendorId = document.getElementById('billRangeVendor').value;
+        selectedBillStartDate = start;
+        selectedBillEndDate = end;
+        renderCustomerPortal();
+    });
 
     document.querySelectorAll('[data-pay-bill]').forEach(button => {
         button.addEventListener('click', () => startRazorpayPayment(
@@ -2817,7 +3390,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 .eq('vendor_id', currentVendor.id)
                 .order('created_at'),
             supabase.from('business_invitations')
-                .select('id, phone_digits, created_at')
+                .select('id, phone_digits, role, created_at')
                 .eq('vendor_id', currentVendor.id)
                 .is('accepted_at', null)
                 .order('created_at', { ascending: false })
@@ -2847,6 +3420,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             <label>Owner name<input id="profileOwnerName" value="${escapeHtml(currentVendor.owner_name || '')}" required></label>
             <label>Business name<input id="profileBusinessName" value="${escapeHtml(currentVendor.business_name || '')}" required></label>
             <label>Business address<textarea id="profileAddress">${escapeHtml(currentVendor.address || '')}</textarea></label>
+            <label>Business description<textarea id="profileBusinessDescription">${escapeHtml(currentVendor.business_description || '')}</textarea></label>
             <label>UPI ID<input id="profileUpi" value="${escapeHtml(currentVendor.upi_id || '')}" placeholder="business@upi"></label>
             <h4>Bank transfer details</h4>
             <p class="form-hint">These details will be visible to customers linked to this business.</p>
@@ -2873,6 +3447,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             <p class="muted">Each business has its own customers, stock, bills, expenses and reports.</p>
             <label>Business name<input id="newBusinessName" required placeholder="Business name"></label>
             <label>Business address<textarea id="newBusinessAddress" placeholder="Optional address"></textarea></label>
+            <label>Business description<textarea id="newBusinessDescription" placeholder="Optional customer-facing description"></textarea></label>
             <label>UPI ID<input id="newBusinessUpi" placeholder="Optional, e.g. business@upi"></label>
             <button class="secondary-button" type="submit">Create business</button>
         </form>
@@ -2905,28 +3480,32 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             </div>
             <form id="inviteStaffForm" class="inline-form">
                 <input id="staffPhone" type="tel" placeholder="Staff phone, e.g. +919876543210" required>
-                <button class="secondary-button" type="submit">Invite staff</button>
+                <select id="staffRole" aria-label="Staff access level" required>
+                    <option value="operations">Operations Staff</option>
+                    <option value="manager">Business Manager</option>
+                </select>
+                <button class="secondary-button" type="submit">Invite team member</button>
             </form>
             <div class="member-list">
                 ${members.map(member => `
                     <div class="member-row">
                         <div>
-                            <strong>${member.role === 'owner' ? 'Business owner' : 'Staff member'}</strong>
+                            <strong>${member.role === 'owner' ? 'Business Owner' : member.role === 'manager' ? 'Business Manager' : 'Operations Staff'}</strong>
                             <span>${escapeHtml(member.phone || 'Phone not available')}</span>
                         </div>
-                        ${member.role === 'staff' ? `<button class="text-button remove-member" data-remove-member="${member.user_id}" type="button">Remove</button>` : '<span class="role-badge">Owner</span>'}
+                        ${member.role !== 'owner' ? `<button class="text-button remove-member" data-remove-member="${member.user_id}" type="button">Remove</button>` : '<span class="role-badge">Owner</span>'}
                     </div>
                 `).join('')}
                 ${invitations.map(invitation => `
                     <div class="member-row pending-invitation">
                         <div>
-                            <strong>Invitation pending</strong>
+                            <strong>${invitation.role === 'manager' ? 'Business Manager' : 'Operations Staff'} · Invitation pending</strong>
                             <span>+${escapeHtml(invitation.phone_digits)}</span>
                         </div>
                         <button class="text-button" data-revoke-invitation="${invitation.id}" type="button">Cancel</button>
                     </div>
                 `).join('')}
-                ${!members.length && !invitations.length ? '<p class="muted">No staff members or pending invitations.</p>' : ''}
+                ${!members.length && !invitations.length ? '<p class="muted">No team members or pending invitations.</p>' : ''}
             </div>
         </section>
     ` : '';
@@ -2951,7 +3530,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                         <span class="business-option-icon">${iconSvg('overview')}</span>
                         <span class="business-option-copy">
                             <strong>${escapeHtml(membership.business.business_name)}</strong>
-                            <small>${membership.role === 'owner' ? 'Owner' : 'Staff'}</small>
+                            <small>${membership.role === 'owner' ? 'Owner' : membership.role === 'manager' ? 'Business Manager' : 'Operations Staff'}</small>
                         </span>
                         <span class="business-option-action">${membership.business.id === currentVendor.id ? 'Current' : 'Switch'}</span>
                     </button>
@@ -2971,7 +3550,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         ...(canManageBusiness ? [
             { id: 'razorpay', icon: 'payments', title: 'Razorpay setup', description: "Connect this business's Razorpay account.", group: 'business' }
         ] : []),
-        ...(currentRole === 'vendor' ? [
+        ...(currentRole === 'vendor' && currentBusinessRole !== 'operations' ? [
             { id: 'notifications', icon: 'notifications', title: 'Notifications', description: 'Review customers with outstanding payments.', group: 'other' }
         ] : []),
         { id: 'tutorial', icon: 'guide', title: 'Guided tour', description: 'See how Vendora helps run your business.', group: 'other' },
@@ -2985,7 +3564,10 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         { title: 'Account', id: 'account', items: profilePages.filter(item => item.group === 'account') }
     ].filter(group => group.items.length || (group.id === 'business' && currentRole === 'vendor'));
     const availableGuidedTours = currentRole === 'vendor'
-        ? guidedTourScenarios.filter(tour => tour.id !== 'business' || canManageBusiness)
+        ? guidedTourScenarios.filter(tour =>
+            (tour.id !== 'business' || canManageBusiness)
+            && (tour.id !== 'expenses' || currentBusinessRole !== 'operations')
+        )
         : [];
     const pageTitle = profilePages.find(item => item.id === page)?.title || 'Profile';
     const profileName = currentUser?.user_metadata?.full_name
@@ -2997,7 +3579,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         || currentUser?.email
         || 'Your account';
     const profileSubtitle = currentRole === 'vendor'
-        ? `${currentBusinessRole === 'owner' ? 'Business owner' : 'Team member'} · ${currentVendor?.business_name || ''}`
+        ? `${currentBusinessRole === 'owner' ? 'Business Owner' : currentBusinessRole === 'manager' ? 'Business Manager' : 'Operations Staff'} · ${currentVendor?.business_name || ''}`
         : e164Phone(currentUser?.phone) || currentUser?.email || 'Customer account';
     const profilePageContent = page === 'home'
         ? `<div class="profile-menu-sections">
@@ -3015,7 +3597,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                                 ${iconSvg('chevron', 'profile-list-chevron')}
                             </button>
                         `).join('')}
-                        ${group.id === 'business' && currentRole === 'vendor' ? `
+                        ${group.id === 'business' && currentRole === 'vendor' && currentBusinessRole !== 'operations' ? `
                             <button class="profile-list-row" type="button" data-profile-action="expenses">
                                 <span class="profile-list-icon">${iconSvg('expenses')}</span>
                                 <span class="profile-menu-copy">
@@ -3202,6 +3784,10 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         currentBusinessRole = null;
         businessMemberships = [];
         currentCustomerRecords = [];
+        stopNotificationSubscription();
+        selectedBillVendorId = '';
+        selectedBillStartDate = '';
+        selectedBillEndDate = '';
         renderAuth();
     });
 
@@ -3214,7 +3800,8 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 p_business_name: document.getElementById('newBusinessName').value.trim(),
                 p_phone: e164Phone(currentUser.phone),
                 p_address: document.getElementById('newBusinessAddress').value.trim() || null,
-                p_upi_id: document.getElementById('newBusinessUpi').value.trim() || null
+                p_upi_id: document.getElementById('newBusinessUpi').value.trim() || null,
+                p_business_description: document.getElementById('newBusinessDescription').value.trim() || null
             });
             if (error || !businessId) {
                 renderProfile(error ? readableError(error) : 'The business could not be created.', 'error');
@@ -3235,13 +3822,14 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             }
             const { error } = await supabase.rpc('invite_business_staff', {
                 p_vendor_id: currentVendor.id,
-                p_phone: phone
+                p_phone: phone,
+                p_role: document.getElementById('staffRole').value
             });
             if (error) {
                 renderProfile(readableError(error), 'error');
                 return;
             }
-            renderProfile('Invitation saved. Share it with the staff member; they can accept it by signing in with that verified phone number.');
+            renderProfile('Invitation saved. Share it with the team member; they can accept it by signing in with that verified phone number.');
         });
     }
 
@@ -3376,6 +3964,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 owner_name: document.getElementById('profileOwnerName').value.trim(),
                 business_name: document.getElementById('profileBusinessName').value.trim(),
                 address: document.getElementById('profileAddress').value.trim(),
+                business_description: document.getElementById('profileBusinessDescription').value.trim() || null,
                 upi_id: document.getElementById('profileUpi').value.trim() || null,
                 bank_account_name: document.getElementById('profileBankAccountName').value.trim() || null,
                 bank_account_number: bankAccountNumber || null,
@@ -3427,6 +4016,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
 
 supabase.auth.onAuthStateChange(event => {
     if (event === 'SIGNED_OUT') {
+        stopNotificationSubscription();
         currentUser = null;
         currentVendor = null;
         currentBusinessRole = null;
@@ -3435,6 +4025,9 @@ supabase.auth.onAuthStateChange(event => {
         currentRole = 'vendor';
         selectedSection = 'overview';
         dashboardDrilldown = null;
+        selectedBillVendorId = '';
+        selectedBillStartDate = '';
+        selectedBillEndDate = '';
         renderAuth();
     }
 });

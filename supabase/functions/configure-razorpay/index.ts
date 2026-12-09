@@ -41,6 +41,12 @@ Deno.serve(async request => {
         });
         if (error) throw new Error('Could not save Razorpay settings.');
 
+        const { error: enableError } = await client
+            .from('vendors')
+            .update({ razorpay_enabled: true })
+            .eq('id', vendorId);
+        if (enableError) throw new Error('Settings were saved, but online payments could not be enabled.');
+
         const functionBase = `${Deno.env.get('SUPABASE_URL')?.replace(/\/$/, '')}/functions/v1`;
         return jsonResponse({
             configured: true,

@@ -24,6 +24,18 @@ Deno.serve(async request => {
         }
 
         const client = adminClient();
+        const { data: vendor, error: vendorError } = await client
+            .from('vendors')
+            .select('razorpay_enabled')
+            .eq('id', vendorId)
+            .maybeSingle();
+        if (vendorError) throw new Error('Unable to verify this business payment setup.');
+        if (!vendor?.razorpay_enabled) {
+            return jsonResponse({
+                error: 'This business has not enabled online payments. Contact the business to arrange payment.'
+            }, 409);
+        }
+
         const { data: customers, error: customerError } = await client
             .from('customers')
             .select('id')

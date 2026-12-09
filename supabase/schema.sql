@@ -8,17 +8,21 @@ create table if not exists public.vendors (
     business_name text not null,
     phone text,
     address text,
+    business_description text,
     upi_id text,
     bank_account_name text,
     bank_account_number text,
     bank_ifsc text,
+    razorpay_enabled boolean not null default false,
     created_at timestamptz not null default now()
 );
 
 alter table public.vendors
+    add column if not exists business_description text,
     add column if not exists bank_account_name text,
     add column if not exists bank_account_number text,
-    add column if not exists bank_ifsc text;
+    add column if not exists bank_ifsc text,
+    add column if not exists razorpay_enabled boolean not null default false;
 
 -- A vendor row is a business workspace; its ID remains stable during migration.
 alter table public.vendors
@@ -38,7 +42,7 @@ alter table public.vendors
 create table if not exists public.business_members (
     vendor_id uuid not null references public.vendors(id) on delete cascade,
     user_id uuid not null references auth.users(id) on delete cascade,
-    role text not null check (role in ('owner', 'staff')),
+    role text not null check (role in ('owner', 'manager', 'operations')),
     phone text,
     created_at timestamptz not null default now(),
     primary key (vendor_id, user_id)
@@ -54,11 +58,34 @@ create table if not exists public.business_invitations (
     id uuid primary key default gen_random_uuid(),
     vendor_id uuid not null references public.vendors(id) on delete cascade,
     phone_digits text not null,
+    role text not null default 'operations'
+        check (role in ('manager', 'operations')),
     invited_by uuid not null references auth.users(id) on delete cascade,
     accepted_by uuid references auth.users(id) on delete set null,
     accepted_at timestamptz,
     created_at timestamptz not null default now()
 );
+
+alter table public.business_members
+    drop constraint if exists business_members_role_check;
+
+update public.business_members
+set role = 'operations'
+where role = 'staff';
+
+alter table public.business_members
+    add constraint business_members_role_check
+    check (role in ('owner', 'manager', 'operations'));
+
+alter table public.business_invitations
+    add column if not exists role text not null default 'operations';
+
+alter table public.business_invitations
+    drop constraint if exists business_invitations_role_check;
+
+alter table public.business_invitations
+    add constraint business_invitations_role_check
+    check (role in ('manager', 'operations'));
 
 create unique index if not exists idx_business_invitation_pending_phone
 on public.business_invitations(vendor_id, phone_digits)
@@ -83,9 +110,15 @@ create table if not exists public.customers (
     name text not null,
     phone text,
     billing_cycle text not null default 'daily'
-        check (billing_cycle in ('daily', 'monthly')),
+        check (billing_cycle in ('daily', 'weekly', 'monthly')),
     created_at timestamptz not null default now()
 );
+
+alter table public.customers
+    drop constraint if exists customers_billing_cycle_check;
+alter table public.customers
+    add constraint customers_billing_cycle_check
+    check (billing_cycle in ('daily', 'weekly', 'monthly'));
 
 -- Optional customer-specific overrides for a product's default selling price
 create unique index if not exists idx_customers_id_vendor_unique
@@ -209,6 +242,14 @@ create table if not exists public.customer_orders (
     unique (schedule_id, scheduled_for)
 );
 
+alter table public.customer_orders
+    add column if not exists sale_id uuid references public.sales(id),
+    add column if not exists delivered_at timestamptz;
+
+create unique index if not exists idx_customer_orders_sale
+on public.customer_orders(sale_id)
+where sale_id is not null;
+
 create table if not exists public.customer_order_items (
     id uuid primary key default gen_random_uuid(),
     vendor_id uuid not null references public.vendors(id) on delete cascade,
@@ -251,6 +292,45 @@ create table if not exists public.customer_order_schedule_items (
         references public.products(id, vendor_id)
 );
 
+create table if not exists public.customer_vendor_requests (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    requested_name text not null,
+    verified_phone text not null,
+    status text not null default 'pending'
+        check (status in ('pending', 'accepted', 'declined')),
+    customer_id uuid references public.customers(id) on delete set null,
+    created_at timestamptz not null default now(),
+    processed_at timestamptz,
+    unique (id, vendor_id)
+);
+
+create unique index if not exists idx_customer_vendor_requests_pending
+on public.customer_vendor_requests(vendor_id, user_id)
+where status = 'pending';
+
+create table if not exists public.notifications (
+    id uuid primary key default gen_random_uuid(),
+    recipient_user_id uuid not null references auth.users(id) on delete cascade,
+    vendor_id uuid references public.vendors(id) on delete cascade,
+    type text not null,
+    title text not null,
+    body text not null,
+    data jsonb not null default '{}'::jsonb,
+    created_at timestamptz not null default now(),
+    read_at timestamptz
+);
+
+create table if not exists public.push_subscriptions (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users(id) on delete cascade,
+    endpoint text not null unique,
+    subscription jsonb not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
 do $$
 begin
     if not exists (
@@ -272,6 +352,14 @@ create table if not exists public.vendor_razorpay_credentials (
     encrypted_key_secret text not null,
     encrypted_webhook_secret text not null,
     updated_at timestamptz not null default now()
+);
+
+update public.vendors v
+set razorpay_enabled = true
+where exists (
+    select 1
+    from public.vendor_razorpay_credentials credentials
+    where credentials.vendor_id = v.id
 );
 
 create table if not exists public.razorpay_payment_intents (
@@ -318,7 +406,39 @@ as $$
         from public.business_members as member
         where member.vendor_id = p_vendor_id
           and member.user_id = (select auth.uid())
-          and member.role in ('owner', 'staff')
+          and member.role in ('owner', 'manager', 'operations')
+    );
+$$;
+
+create or replace function public.has_business_management_access(p_vendor_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1
+        from public.business_members as member
+        where member.vendor_id = p_vendor_id
+          and member.user_id = (select auth.uid())
+          and member.role in ('owner', 'manager')
+    );
+$$;
+
+create or replace function public.is_business_operations_staff(p_vendor_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1
+        from public.business_members as member
+        where member.vendor_id = p_vendor_id
+          and member.user_id = (select auth.uid())
+          and member.role = 'operations'
     );
 $$;
 
@@ -356,6 +476,9 @@ alter table public.customer_orders enable row level security;
 alter table public.customer_order_items enable row level security;
 alter table public.customer_order_schedules enable row level security;
 alter table public.customer_order_schedule_items enable row level security;
+alter table public.customer_vendor_requests enable row level security;
+alter table public.notifications enable row level security;
+alter table public.push_subscriptions enable row level security;
 alter table public.vendor_razorpay_credentials enable row level security;
 alter table public.razorpay_payment_intents enable row level security;
 
@@ -406,7 +529,7 @@ create policy "business_members_remove_staff"
 on public.business_members
 for delete
 to authenticated
-using (public.is_business_owner(vendor_id) and role = 'staff');
+using (public.is_business_owner(vendor_id) and role in ('manager', 'operations'));
 
 drop policy if exists "business_invitations_read" on public.business_invitations;
 create policy "business_invitations_read"
@@ -422,7 +545,7 @@ for delete
 to authenticated
 using (public.is_business_owner(vendor_id));
 
--- Owners and invited staff can access records only for businesses they belong to.
+-- Clear legacy broad policies before applying role-specific access.
 do $$
 declare
     table_name text;
@@ -453,42 +576,201 @@ begin
             table_name
         );
 
-        execute format(
-            'create policy "business_records_access"
-             on public.%I
-             for all
-             to authenticated
-             using (public.has_business_access(vendor_id))
-             with check (public.has_business_access(vendor_id))',
-            table_name
-        );
     end loop;
 end $$;
+
+drop policy if exists "business_products_read" on public.products;
+create policy "business_products_read"
+on public.products for select to authenticated
+using (public.has_business_access(vendor_id));
+drop policy if exists "business_products_write" on public.products;
+create policy "business_products_write"
+on public.products for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_customers_read" on public.customers;
+create policy "business_customers_read"
+on public.customers for select to authenticated
+using (public.has_business_access(vendor_id));
+drop policy if exists "business_customers_write" on public.customers;
+create policy "business_customers_write"
+on public.customers for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_customer_prices" on public.customer_product_prices;
+drop policy if exists "business_customer_prices_read" on public.customer_product_prices;
+create policy "business_customer_prices_read"
+on public.customer_product_prices for select to authenticated
+using (public.has_business_access(vendor_id));
+drop policy if exists "business_customer_prices_write" on public.customer_product_prices;
+create policy "business_customer_prices_write"
+on public.customer_product_prices for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_purchases" on public.purchases;
+create policy "business_purchases"
+on public.purchases for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+drop policy if exists "business_purchase_items" on public.purchase_items;
+create policy "business_purchase_items"
+on public.purchase_items for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_sales_read" on public.sales;
+create policy "business_sales_read"
+on public.sales for select to authenticated
+using (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and sale_date = (now() at time zone 'Asia/Kolkata')::date
+    )
+);
+drop policy if exists "business_sale_items_read" on public.sale_items;
+create policy "business_sale_items_read"
+on public.sale_items for select to authenticated
+using (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and exists (
+            select 1
+            from public.sales s
+            where s.id = sale_items.sale_id
+              and s.vendor_id = sale_items.vendor_id
+              and s.sale_date = (now() at time zone 'Asia/Kolkata')::date
+        )
+    )
+);
+drop policy if exists "business_payments" on public.payments;
+create policy "business_payments"
+on public.payments for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+drop policy if exists "business_expenses" on public.expenses;
+create policy "business_expenses"
+on public.expenses for all to authenticated
+using (public.has_business_management_access(vendor_id))
+with check (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_customer_locations_read" on public.customer_locations;
+create policy "business_customer_locations_read"
+on public.customer_locations for select to authenticated
+using (public.has_business_management_access(vendor_id));
+
+drop policy if exists "business_customer_orders_read" on public.customer_orders;
+create policy "business_customer_orders_read"
+on public.customer_orders for select to authenticated
+using (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and scheduled_for = (now() at time zone 'Asia/Kolkata')::date
+    )
+);
+drop policy if exists "business_customer_orders_update" on public.customer_orders;
+create policy "business_customer_orders_update"
+on public.customer_orders for update to authenticated
+using (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and scheduled_for = (now() at time zone 'Asia/Kolkata')::date
+    )
+)
+with check (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and scheduled_for = (now() at time zone 'Asia/Kolkata')::date
+    )
+);
+
+drop policy if exists "business_customer_order_items_read" on public.customer_order_items;
+create policy "business_customer_order_items_read"
+on public.customer_order_items for select to authenticated
+using (
+    public.has_business_management_access(vendor_id)
+    or (
+        public.is_business_operations_staff(vendor_id)
+        and exists (
+            select 1
+            from public.customer_orders o
+            where o.id = customer_order_items.order_id
+              and o.vendor_id = customer_order_items.vendor_id
+              and o.scheduled_for = (now() at time zone 'Asia/Kolkata')::date
+        )
+    )
+);
+
+drop policy if exists "business_customer_order_schedules" on public.customer_order_schedules;
+create policy "business_customer_order_schedules"
+on public.customer_order_schedules for select to authenticated
+using (public.has_business_management_access(vendor_id));
+drop policy if exists "business_customer_order_schedule_items" on public.customer_order_schedule_items;
+create policy "business_customer_order_schedule_items"
+on public.customer_order_schedule_items for select to authenticated
+using (public.has_business_management_access(vendor_id));
+
+drop policy if exists "customer_vendor_requests_customer_read" on public.customer_vendor_requests;
+create policy "customer_vendor_requests_customer_read"
+on public.customer_vendor_requests for select to authenticated
+using (user_id = (select auth.uid()));
+drop policy if exists "customer_vendor_requests_business_read" on public.customer_vendor_requests;
+create policy "customer_vendor_requests_business_read"
+on public.customer_vendor_requests for select to authenticated
+using (public.has_business_management_access(vendor_id));
+
+drop policy if exists "notifications_read_own" on public.notifications;
+create policy "notifications_read_own"
+on public.notifications for select to authenticated
+using (recipient_user_id = (select auth.uid()));
+drop policy if exists "notifications_update_own" on public.notifications;
+create policy "notifications_update_own"
+on public.notifications for update to authenticated
+using (recipient_user_id = (select auth.uid()))
+with check (recipient_user_id = (select auth.uid()));
+
+drop policy if exists "push_subscriptions_manage_own" on public.push_subscriptions;
+create policy "push_subscriptions_manage_own"
+on public.push_subscriptions for all to authenticated
+using (user_id = (select auth.uid()))
+with check (user_id = (select auth.uid()));
 
 -- Grant access to authenticated application users
 revoke insert, update, delete on public.vendors from authenticated;
 grant select on public.vendors to authenticated;
-grant update (owner_name, business_name, phone, address, upi_id)
+grant update (owner_name, business_name, phone, address, business_description, upi_id)
 on public.vendors to authenticated;
 grant update (bank_account_name, bank_account_number, bank_ifsc)
 on public.vendors to authenticated;
 
-grant select, insert, update, delete
-on public.products,
-   public.customers,
-   public.customer_product_prices,
-   public.purchases,
-   public.purchase_items,
-   public.sales,
-   public.sale_items,
-   public.payments,
-   public.expenses,
-   public.customer_locations,
-   public.customer_orders,
-   public.customer_order_items,
-   public.customer_order_schedules,
-   public.customer_order_schedule_items
-to authenticated;
+revoke select on public.products from authenticated;
+grant select (id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at)
+on public.products to authenticated;
+grant insert, update, delete on public.products to authenticated;
+
+grant select, insert, update, delete on public.customers to authenticated;
+grant select, insert, update, delete on public.customer_product_prices to authenticated;
+grant select, insert, update, delete on public.purchases, public.purchase_items to authenticated;
+grant select on public.sales, public.payments, public.expenses to authenticated;
+revoke select on public.sale_items from authenticated;
+grant select (id, vendor_id, sale_id, product_id, quantity, unit_price, total_amount)
+on public.sale_items to authenticated;
+grant select, insert, update, delete on public.expenses to authenticated;
+grant select, insert, update, delete on public.customer_locations to authenticated;
+grant select on public.customer_orders, public.customer_order_items,
+    public.customer_order_schedules, public.customer_order_schedule_items to authenticated;
+revoke update on public.customer_orders from authenticated;
+grant update (status) on public.customer_orders to authenticated;
+grant select on public.customer_vendor_requests, public.notifications to authenticated;
+grant update (read_at) on public.notifications to authenticated;
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
 
 revoke all on public.vendor_razorpay_credentials,
     public.razorpay_payment_intents from anon, authenticated;
@@ -496,6 +778,27 @@ revoke all on public.vendor_razorpay_credentials,
 grant select, delete on public.business_members to authenticated;
 grant select, delete on public.business_invitations to authenticated;
 grant usage on schema public to authenticated;
+
+create or replace view public.customer_vendor_directory
+with (security_barrier = true)
+as
+select id, business_name, business_description, address, phone, upi_id, razorpay_enabled
+from public.vendors;
+
+grant select on public.customer_vendor_directory to authenticated;
+
+do $$
+begin
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+       and not exists (
+           select 1 from pg_publication_tables
+           where pubname = 'supabase_realtime'
+             and schemaname = 'public'
+             and tablename = 'notifications'
+       ) then
+        alter publication supabase_realtime add table public.notifications;
+    end if;
+end $$;
 
 create or replace function public.auth_phone_digits()
 returns text
@@ -754,6 +1057,147 @@ begin
 end;
 $$;
 
+create or replace function public.request_to_join_vendor(
+    p_vendor_id uuid,
+    p_requested_name text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    request_id uuid;
+    phone_digits text := public.auth_phone_digits();
+    verified_phone text;
+begin
+    if auth.uid() is null or phone_digits = '' then
+        raise exception 'A verified phone number is required to request a business';
+    end if;
+    if nullif(trim(p_requested_name), '') is null then
+        raise exception 'Enter your name before sending the request';
+    end if;
+    if not exists (select 1 from public.vendors v where v.id = p_vendor_id) then
+        raise exception 'Business not found';
+    end if;
+    if exists (
+        select 1 from public.customers c
+        where c.vendor_id = p_vendor_id and c.auth_user_id = auth.uid()
+    ) then
+        raise exception 'You are already linked to this business';
+    end if;
+
+    verified_phone := '+' || phone_digits;
+    insert into public.customer_vendor_requests (
+        vendor_id, user_id, requested_name, verified_phone
+    )
+    values (p_vendor_id, auth.uid(), trim(p_requested_name), verified_phone)
+    on conflict (vendor_id, user_id) where status = 'pending'
+    do update set requested_name = excluded.requested_name,
+                  verified_phone = excluded.verified_phone
+    returning id into request_id;
+
+    return request_id;
+end;
+$$;
+
+create or replace function public.approve_customer_vendor_request(p_request_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    request_row public.customer_vendor_requests%rowtype;
+    linked_customer_id uuid;
+begin
+    if auth.uid() is null then
+        raise exception 'Authentication is required';
+    end if;
+
+    select * into request_row
+    from public.customer_vendor_requests r
+    where r.id = p_request_id
+    for update;
+    if not found or request_row.status <> 'pending'
+       or not public.has_business_management_access(request_row.vendor_id) then
+        raise exception 'Pending customer request not found for this business';
+    end if;
+
+    select c.id into linked_customer_id
+    from public.customers c
+    where c.vendor_id = request_row.vendor_id
+      and (
+          c.auth_user_id = request_row.user_id
+          or regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g')
+             = regexp_replace(request_row.verified_phone, '[^0-9]', '', 'g')
+      )
+    order by (c.auth_user_id = request_row.user_id) desc
+    limit 1
+    for update;
+
+    if linked_customer_id is null then
+        insert into public.customers (
+            vendor_id, name, phone, auth_user_id, billing_cycle
+        )
+        values (
+            request_row.vendor_id, request_row.requested_name,
+            request_row.verified_phone, request_row.user_id, 'daily'
+        )
+        returning id into linked_customer_id;
+    else
+        update public.customers
+        set auth_user_id = request_row.user_id,
+            phone = request_row.verified_phone
+        where id = linked_customer_id;
+    end if;
+
+    update public.customer_vendor_requests
+    set status = 'accepted',
+        customer_id = linked_customer_id,
+        processed_at = now()
+    where id = request_row.id;
+
+    update public.notifications
+    set read_at = coalesce(read_at, now())
+    where vendor_id = request_row.vendor_id
+      and type = 'customer_join_request'
+      and data ->> 'request_id' = request_row.id::text;
+
+    return linked_customer_id;
+end;
+$$;
+
+create or replace function public.decline_customer_vendor_request(p_request_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    request_row public.customer_vendor_requests%rowtype;
+begin
+    select * into request_row
+    from public.customer_vendor_requests r
+    where r.id = p_request_id
+    for update;
+    if not found or request_row.status <> 'pending'
+       or not public.has_business_management_access(request_row.vendor_id) then
+        raise exception 'Pending customer request not found for this business';
+    end if;
+
+    update public.customer_vendor_requests
+    set status = 'declined', processed_at = now()
+    where id = request_row.id;
+
+    update public.notifications
+    set read_at = coalesce(read_at, now())
+    where vendor_id = request_row.vendor_id
+      and type = 'customer_join_request'
+      and data ->> 'request_id' = request_row.id::text;
+end;
+$$;
+
 create or replace function public.sync_verified_phone()
 returns void
 language plpgsql
@@ -783,12 +1227,15 @@ begin
 end;
 $$;
 
+drop function if exists public.create_business(text, text, text, text, text);
+
 create or replace function public.create_business(
     p_owner_name text,
     p_business_name text,
     p_phone text,
     p_address text default null,
-    p_upi_id text default null
+    p_upi_id text default null,
+    p_business_description text default null
 )
 returns uuid
 language plpgsql
@@ -809,11 +1256,13 @@ begin
     owner_phone := nullif(trim(p_phone), '');
 
     insert into public.vendors (
-        owner_user_id, owner_name, business_name, phone, address, upi_id
+        owner_user_id, owner_name, business_name, phone, address, upi_id,
+        business_description
     )
     values (
         auth.uid(), trim(p_owner_name), trim(p_business_name), owner_phone,
-        nullif(trim(p_address), ''), nullif(trim(p_upi_id), '')
+        nullif(trim(p_address), ''), nullif(trim(p_upi_id), ''),
+        nullif(trim(p_business_description), '')
     )
     returning id into business_id;
 
@@ -840,14 +1289,14 @@ begin
     end if;
 
     for invite_row in
-        select id, vendor_id
+        select id, vendor_id, role
         from public.business_invitations
         where business_invitations.phone_digits = v_phone_digits
           and accepted_at is null
         for update
     loop
         insert into public.business_members (vendor_id, user_id, role, phone)
-        values (invite_row.vendor_id, auth.uid(), 'staff', '+' || v_phone_digits)
+        values (invite_row.vendor_id, auth.uid(), invite_row.role, '+' || v_phone_digits)
         on conflict (vendor_id, user_id) do nothing;
 
         update public.business_invitations
@@ -860,9 +1309,12 @@ begin
 end;
 $$;
 
+drop function if exists public.invite_business_staff(uuid, text);
+
 create or replace function public.invite_business_staff(
     p_vendor_id uuid,
-    p_phone text
+    p_phone text,
+    p_role text default 'operations'
 )
 returns uuid
 language plpgsql
@@ -875,6 +1327,9 @@ declare
 begin
     if auth.uid() is null or not public.is_business_owner(p_vendor_id) then
         raise exception 'Only a business owner can invite staff';
+    end if;
+    if p_role not in ('manager', 'operations') then
+        raise exception 'Choose Business Manager or Operations Staff';
     end if;
     if p_phone !~ '^\+[1-9][0-9]{7,14}$' then
         raise exception 'Enter a phone number in international format';
@@ -894,10 +1349,10 @@ begin
         raise exception 'This phone number already has business access';
     end if;
 
-    insert into public.business_invitations (vendor_id, phone_digits, invited_by)
-    values (p_vendor_id, v_phone_digits, auth.uid())
+    insert into public.business_invitations (vendor_id, phone_digits, role, invited_by)
+    values (p_vendor_id, v_phone_digits, p_role, auth.uid())
     on conflict (vendor_id, phone_digits) where accepted_at is null
-    do update set invited_by = auth.uid(), created_at = now()
+    do update set role = excluded.role, invited_by = auth.uid(), created_at = now()
     returning id into invitation_id;
 
     return invitation_id;
@@ -935,7 +1390,7 @@ begin
     delete from public.business_members
     where vendor_id = p_vendor_id
       and user_id = p_user_id
-      and role = 'staff';
+      and role in ('manager', 'operations');
 end;
 $$;
 
@@ -961,8 +1416,8 @@ declare
     purchase_total numeric(12,2) := 0;
 begin
     if auth.uid() is null or v_vendor_id is null
-       or not public.has_business_access(v_vendor_id) then
-        raise exception 'You do not have access to this business';
+       or not public.has_business_management_access(v_vendor_id) then
+        raise exception 'Only a business owner or manager can record stock purchases';
     end if;
     if jsonb_typeof(p_items) is distinct from 'array'
        or jsonb_array_length(p_items) = 0 then
@@ -1071,6 +1526,11 @@ begin
        or not public.has_business_access(v_vendor_id) then
         raise exception 'You do not have access to this business';
     end if;
+    if public.is_business_operations_staff(v_vendor_id)
+       and coalesce(p_sale_date, (now() at time zone 'Asia/Kolkata')::date)
+           <> (now() at time zone 'Asia/Kolkata')::date then
+        raise exception 'Operations Staff can only record sales for today';
+    end if;
     if p_customer_id is null or not exists (
         select 1 from public.customers c
         where c.id = p_customer_id and c.vendor_id = v_vendor_id
@@ -1173,6 +1633,375 @@ begin
 end;
 $$;
 
+create or replace function public.get_purchase_catalog(p_vendor_id uuid)
+returns table (
+    id uuid,
+    name text,
+    unit text,
+    cost_price numeric,
+    current_stock numeric
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if auth.uid() is null or not public.has_business_management_access(p_vendor_id) then
+        raise exception 'Only a business owner or manager can view purchase cost details';
+    end if;
+
+    return query
+    select p.id, p.name, p.unit, p.cost_price, p.current_stock
+    from public.products p
+    where p.vendor_id = p_vendor_id
+    order by p.name;
+end;
+$$;
+
+create or replace function public.get_realized_profit(
+    p_vendor_id uuid,
+    p_sale_ids uuid[]
+)
+returns numeric
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if auth.uid() is null or not public.has_business_management_access(p_vendor_id) then
+        raise exception 'Only a business owner or manager can view profit reports';
+    end if;
+
+    return (
+        select coalesce(sum(si.total_amount - coalesce(si.unit_cost, 0) * si.quantity), 0)
+        from public.sale_items si
+        where si.vendor_id = p_vendor_id
+          and si.sale_id = any(coalesce(p_sale_ids, array[]::uuid[]))
+    );
+end;
+$$;
+
+create or replace function public.create_sale_from_customer_order(p_order_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    order_row public.customer_orders%rowtype;
+    item record;
+    product_row record;
+    sale_id uuid;
+    sale_total numeric(12,2) := 0;
+    local_sale_date date := (now() at time zone 'Asia/Kolkata')::date;
+begin
+    if auth.uid() is null then
+        raise exception 'Authentication is required';
+    end if;
+
+    select * into order_row
+    from public.customer_orders o
+    where o.id = p_order_id
+    for update;
+    if not found or not public.has_business_access(order_row.vendor_id) then
+        raise exception 'Order not found for this business';
+    end if;
+    if order_row.sale_id is not null then
+        return order_row.sale_id;
+    end if;
+    if order_row.status <> 'accepted' then
+        raise exception 'Accept the order before marking it delivered';
+    end if;
+
+    for item in
+        select oi.product_id, sum(oi.quantity) as quantity,
+               sum(oi.total_amount) as total_amount
+        from public.customer_order_items oi
+        where oi.order_id = order_row.id
+          and oi.vendor_id = order_row.vendor_id
+        group by oi.product_id
+        order by oi.product_id
+    loop
+        select p.current_stock, p.cost_price
+        into product_row
+        from public.products p
+        where p.id = item.product_id and p.vendor_id = order_row.vendor_id
+        for update;
+        if not found then
+            raise exception 'A product in this order is no longer available';
+        end if;
+        if product_row.current_stock < item.quantity then
+            raise exception 'Not enough stock to complete this order';
+        end if;
+        sale_total := sale_total + item.total_amount;
+    end loop;
+
+    if sale_total <= 0 then
+        raise exception 'This order does not contain billable items';
+    end if;
+
+    insert into public.sales (
+        vendor_id, customer_id, sale_date, total_amount, paid_amount, payment_status
+    )
+    values (
+        order_row.vendor_id, order_row.customer_id, local_sale_date,
+        sale_total, 0, 'unpaid'
+    )
+    returning id into sale_id;
+
+    for item in
+        select oi.product_id, sum(oi.quantity) as quantity,
+               sum(oi.total_amount) as total_amount
+        from public.customer_order_items oi
+        where oi.order_id = order_row.id
+          and oi.vendor_id = order_row.vendor_id
+        group by oi.product_id
+        order by oi.product_id
+    loop
+        select p.cost_price
+        into product_row
+        from public.products p
+        where p.id = item.product_id and p.vendor_id = order_row.vendor_id;
+
+        insert into public.sale_items (
+            vendor_id, sale_id, product_id, quantity, unit_price,
+            unit_cost, total_amount
+        )
+        values (
+            order_row.vendor_id, sale_id, item.product_id, item.quantity,
+            item.total_amount / item.quantity, product_row.cost_price, item.total_amount
+        );
+
+        update public.products
+        set current_stock = current_stock - item.quantity
+        where id = item.product_id and vendor_id = order_row.vendor_id;
+    end loop;
+
+    return sale_id;
+end;
+$$;
+
+create or replace function public.create_bill_on_order_delivery()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if new.status = 'completed' and old.status is distinct from 'completed' then
+        new.sale_id := public.create_sale_from_customer_order(new.id);
+        new.delivered_at := now();
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists customer_order_delivery_bill on public.customer_orders;
+create trigger customer_order_delivery_bill
+before update of status on public.customer_orders
+for each row
+execute function public.create_bill_on_order_delivery();
+
+create or replace function public.notify_vendor_members(
+    p_vendor_id uuid,
+    p_type text,
+    p_title text,
+    p_body text,
+    p_data jsonb default '{}'::jsonb,
+    p_management_only boolean default false
+)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+    insert into public.notifications (
+        recipient_user_id, vendor_id, type, title, body, data
+    )
+    select member.user_id, p_vendor_id, p_type, p_title, p_body, coalesce(p_data, '{}'::jsonb)
+    from public.business_members member
+    where member.vendor_id = p_vendor_id
+      and (not p_management_only or member.role in ('owner', 'manager'));
+$$;
+
+create or replace function public.notify_customer_order_created()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    customer_name text;
+begin
+    select c.name into customer_name
+    from public.customers c
+    where c.id = new.customer_id;
+
+    perform public.notify_vendor_members(
+        new.vendor_id,
+        'customer_order_created',
+        'New customer order',
+        coalesce(customer_name, 'A customer') || ' scheduled an order for ' || new.scheduled_for::text || '.',
+        jsonb_build_object('order_id', new.id, 'customer_id', new.customer_id),
+        false
+    );
+    return new;
+end;
+$$;
+
+create or replace function public.notify_customer_order_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    recipient_id uuid;
+    status_title text;
+    status_body text;
+begin
+    if new.status is not distinct from old.status then
+        return new;
+    end if;
+
+    select c.auth_user_id into recipient_id
+    from public.customers c
+    where c.id = new.customer_id and c.vendor_id = new.vendor_id;
+
+    if recipient_id is null then
+        return new;
+    end if;
+
+    status_title := case new.status
+        when 'accepted' then 'Order accepted'
+        when 'completed' then 'Order delivered'
+        when 'cancelled' then 'Order cancelled'
+        else 'Order updated'
+    end;
+    status_body := case new.status
+        when 'accepted' then 'Your order for ' || new.scheduled_for::text || ' was accepted.'
+        when 'completed' then 'Your order for ' || new.scheduled_for::text || ' was delivered. Your bill is ready.'
+        when 'cancelled' then 'Your order for ' || new.scheduled_for::text || ' was cancelled.'
+        else 'Your order status changed to ' || new.status || '.'
+    end;
+
+    insert into public.notifications (
+        recipient_user_id, vendor_id, type, title, body, data
+    )
+    values (
+        recipient_id, new.vendor_id, 'customer_order_' || new.status,
+        status_title, status_body,
+        jsonb_build_object('order_id', new.id, 'sale_id', new.sale_id)
+    );
+    return new;
+end;
+$$;
+
+create or replace function public.notify_sale_payment_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    recipient_id uuid;
+begin
+    if new.payment_status <> 'paid' then
+        return new;
+    end if;
+    if tg_op = 'UPDATE' and old.payment_status = 'paid' then
+        return new;
+    end if;
+
+    select c.auth_user_id into recipient_id
+    from public.customers c
+    where c.id = new.customer_id and c.vendor_id = new.vendor_id;
+
+    if recipient_id is not null then
+        insert into public.notifications (
+            recipient_user_id, vendor_id, type, title, body, data
+        )
+        values (
+            recipient_id, new.vendor_id, 'bill_paid',
+            'Bill payment received',
+            'Your bill dated ' || new.sale_date::text || ' is marked paid.',
+            jsonb_build_object('sale_id', new.id)
+        );
+    end if;
+
+    if tg_op = 'UPDATE' then
+        perform public.notify_vendor_members(
+            new.vendor_id,
+            'customer_bill_paid',
+            'Customer paid a bill',
+            'A customer bill dated ' || new.sale_date::text || ' has been paid.',
+            jsonb_build_object('sale_id', new.id),
+            false
+        );
+    end if;
+    return new;
+end;
+$$;
+
+create or replace function public.notify_customer_vendor_request()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.status = 'pending' then
+            perform public.notify_vendor_members(
+                new.vendor_id,
+                'customer_join_request',
+                'New customer request',
+                new.requested_name || ' asked to connect with your business.',
+                jsonb_build_object('request_id', new.id),
+                true
+            );
+        end if;
+    elsif tg_op = 'UPDATE' then
+        if old.status = 'pending' and new.status in ('accepted', 'declined') then
+            insert into public.notifications (
+                recipient_user_id, vendor_id, type, title, body, data
+            )
+            values (
+                new.user_id, new.vendor_id,
+                case new.status when 'accepted' then 'customer_join_accepted' else 'customer_join_declined' end,
+                case new.status when 'accepted' then 'Business request accepted' else 'Business request declined' end,
+                case new.status
+                    when 'accepted' then 'Your customer account is ready for this business.'
+                    else 'The business did not approve your connection request.'
+                end,
+                jsonb_build_object('customer_id', new.customer_id)
+            );
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists customer_order_created_notification on public.customer_orders;
+create trigger customer_order_created_notification
+after insert on public.customer_orders
+for each row execute function public.notify_customer_order_created();
+
+drop trigger if exists customer_order_status_notification on public.customer_orders;
+create trigger customer_order_status_notification
+after update of status on public.customer_orders
+for each row execute function public.notify_customer_order_status();
+
+drop trigger if exists sale_payment_status_notification on public.sales;
+create trigger sale_payment_status_notification
+after insert or update of payment_status on public.sales
+for each row execute function public.notify_sale_payment_status();
+
+drop trigger if exists customer_vendor_request_notification on public.customer_vendor_requests;
+create trigger customer_vendor_request_notification
+after insert or update of status on public.customer_vendor_requests
+for each row execute function public.notify_customer_vendor_request();
+
 create or replace function public.confirm_sale_paid(p_sale_id uuid)
 returns void
 language plpgsql
@@ -1190,7 +2019,7 @@ begin
     into sale_row
     from public.sales
     where id = p_sale_id
-      and public.has_business_access(vendor_id)
+      and public.has_business_management_access(vendor_id)
       and payment_status <> 'paid'
     for update;
 
@@ -1435,6 +2264,10 @@ begin
        or p_order_date < (now() at time zone 'Asia/Kolkata')::date then
         raise exception 'A valid future order date and signed-in account are required';
     end if;
+    if public.is_business_operations_staff(p_vendor_id)
+       and p_order_date <> (now() at time zone 'Asia/Kolkata')::date then
+        raise exception 'Operations Staff can only open today’s orders';
+    end if;
 
     for schedule_row in
         select s.id, s.vendor_id, s.customer_id, s.location_id
@@ -1479,6 +2312,61 @@ begin
         end if;
     end loop;
 
+    return created_count;
+end;
+$$;
+
+create or replace function public.generate_routine_orders_for_day(
+    p_order_date date default (now() at time zone 'Asia/Kolkata')::date
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    schedule_row record;
+    generated_order_id uuid;
+    created_count integer := 0;
+begin
+    if p_order_date <> (now() at time zone 'Asia/Kolkata')::date then
+        raise exception 'Routine order generation only accepts the current India date';
+    end if;
+
+    for schedule_row in
+        select s.id, s.vendor_id, s.customer_id
+        from public.customer_order_schedules s
+        where s.active and s.starts_on <= p_order_date
+        order by s.vendor_id, s.id
+    loop
+        insert into public.customer_orders (
+            vendor_id, customer_id, location_id, schedule_id, scheduled_for,
+            location_label, location_address, latitude, longitude
+        )
+        select s.vendor_id, s.customer_id, l.id, s.id, p_order_date,
+               l.label, l.address, l.latitude, l.longitude
+        from public.customer_order_schedules s
+        join public.customer_locations l
+          on l.id = s.location_id
+         and l.customer_id = s.customer_id
+         and l.vendor_id = s.vendor_id
+        where s.id = schedule_row.id
+        on conflict (schedule_id, scheduled_for) do nothing
+        returning id into generated_order_id;
+
+        if generated_order_id is not null then
+            insert into public.customer_order_items (
+                vendor_id, order_id, product_id, quantity, unit_price, total_amount
+            )
+            select schedule_row.vendor_id, generated_order_id,
+                   item.product_id, item.quantity, item.unit_price,
+                   item.quantity * item.unit_price
+            from public.customer_order_schedule_items item
+            where item.schedule_id = schedule_row.id;
+            created_count := created_count + 1;
+            generated_order_id := null;
+        end if;
+    end loop;
     return created_count;
 end;
 $$;
@@ -1584,28 +2472,51 @@ revoke all on function public.claim_customer_records() from public;
 revoke all on function public.sync_verified_phone() from public;
 revoke all on function public.auth_phone_digits() from public;
 revoke all on function public.has_business_access(uuid) from public;
+revoke all on function public.has_business_management_access(uuid) from public;
+revoke all on function public.is_business_operations_staff(uuid) from public;
 revoke all on function public.is_business_owner(uuid) from public;
-revoke all on function public.create_business(text, text, text, text, text) from public;
+revoke all on function public.create_business(text, text, text, text, text, text) from public;
 revoke all on function public.accept_business_invitations() from public;
-revoke all on function public.invite_business_staff(uuid, text) from public;
+revoke all on function public.invite_business_staff(uuid, text, text) from public;
 revoke all on function public.revoke_business_invitation(uuid) from public;
 revoke all on function public.remove_business_staff(uuid, uuid) from public;
 revoke all on function public.record_purchase(date, text, jsonb, uuid) from public;
 revoke all on function public.record_sale(uuid, date, jsonb, boolean, uuid) from public;
+revoke all on function public.request_to_join_vendor(uuid, text) from public;
+revoke all on function public.approve_customer_vendor_request(uuid) from public;
+revoke all on function public.decline_customer_vendor_request(uuid) from public;
+revoke all on function public.get_purchase_catalog(uuid) from public;
+revoke all on function public.get_realized_profit(uuid, uuid[]) from public;
+revoke all on function public.create_sale_from_customer_order(uuid) from public;
+revoke all on function public.generate_routine_orders_for_day(date) from public;
+revoke all on function public.notify_vendor_members(uuid, text, text, text, jsonb, boolean) from public;
+revoke all on function public.notify_customer_order_created() from public;
+revoke all on function public.notify_customer_order_status() from public;
+revoke all on function public.notify_sale_payment_status() from public;
+revoke all on function public.notify_customer_vendor_request() from public;
+revoke all on function public.create_bill_on_order_delivery() from public;
 revoke all on function public.confirm_sale_paid(uuid) from public;
 
 grant execute on function public.claim_customer_records() to authenticated;
 grant execute on function public.sync_verified_phone() to authenticated;
 grant execute on function public.auth_phone_digits() to authenticated;
 grant execute on function public.has_business_access(uuid) to authenticated;
+grant execute on function public.has_business_management_access(uuid) to authenticated;
+grant execute on function public.is_business_operations_staff(uuid) to authenticated;
 grant execute on function public.is_business_owner(uuid) to authenticated;
-grant execute on function public.create_business(text, text, text, text, text) to authenticated;
+grant execute on function public.create_business(text, text, text, text, text, text) to authenticated;
 grant execute on function public.accept_business_invitations() to authenticated;
-grant execute on function public.invite_business_staff(uuid, text) to authenticated;
+grant execute on function public.invite_business_staff(uuid, text, text) to authenticated;
 grant execute on function public.revoke_business_invitation(uuid) to authenticated;
 grant execute on function public.remove_business_staff(uuid, uuid) to authenticated;
 grant execute on function public.record_purchase(date, text, jsonb, uuid) to authenticated;
 grant execute on function public.record_sale(uuid, date, jsonb, boolean, uuid) to authenticated;
+grant execute on function public.request_to_join_vendor(uuid, text) to authenticated;
+grant execute on function public.approve_customer_vendor_request(uuid) to authenticated;
+grant execute on function public.decline_customer_vendor_request(uuid) to authenticated;
+grant execute on function public.get_purchase_catalog(uuid) to authenticated;
+grant execute on function public.get_realized_profit(uuid, uuid[]) to authenticated;
+grant execute on function public.generate_routine_orders_for_day(date) to service_role;
 grant execute on function public.confirm_sale_paid(uuid) to authenticated;
 
 -- Helpful indexes
@@ -1646,6 +2557,16 @@ where active;
 
 create index if not exists idx_customer_locations_customer
 on public.customer_locations(customer_id, vendor_id);
+
+create index if not exists idx_notifications_recipient_created
+on public.notifications(recipient_user_id, created_at desc);
+
+create index if not exists idx_notifications_unread
+on public.notifications(recipient_user_id, created_at desc)
+where read_at is null;
+
+create index if not exists idx_customer_vendor_requests_business_status
+on public.customer_vendor_requests(vendor_id, status, created_at desc);
 
 create index if not exists idx_purchases_vendor_date
 on public.purchases(vendor_id, purchase_date);
