@@ -34,6 +34,8 @@ let dashboardPeriod = 'month';
 let dashboardDrilldown = null;
 let activeGuidedTour = null;
 let deferredInstallPrompt = null;
+let selectedCustomerOrderDate = '';
+let selectedVendorOrdersDate = '';
 let appInstalled = window.matchMedia('(display-mode: standalone)').matches
     || window.navigator.standalone === true;
 
@@ -73,6 +75,7 @@ const iconPaths = {
     remove: '<path d="M3 6h18"/><path d="M8 6V4h8v2m3 0-1 14H6L5 6"/><path d="M10 11v5m4-5v5"/>',
     calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
     bills: '<path d="M4 3h16v18l-3-2-3 2-4-2-3 2-3-2V3Z"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+    orders: '<path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
     investment: '<path d="M3 3h2l2.4 12.4a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 8H6"/><circle cx="10" cy="21" r="1"/><circle cx="18" cy="21" r="1"/>',
     profit: '<path d="M3 17 9 11l4 4 8-9"/><path d="M15 6h6v6"/>',
     payments: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M7 15h3"/>',
@@ -99,10 +102,10 @@ function brandLockup() {
     return '<div class="brand"><img src="/icon.svg" alt=""><span class="brand-copy"><strong>Vendora</strong><small>Your Business. Simplified.</small></span></div>';
 }
 
-function dateFieldMarkup(id, label) {
+function dateFieldMarkup(id, label, value = localDateString(new Date()), min = '') {
     return `<label>${label}
         <span class="date-input-wrap">
-            <input id="${id}" type="date" value="${localDateString(new Date())}" required>
+            <input id="${id}" type="date" value="${escapeHtml(value)}" ${min ? `min="${escapeHtml(min)}"` : ''} required>
             <span class="date-input-icon">${iconSvg('calendar')}</span>
         </span>
     </label>`;
@@ -394,7 +397,10 @@ function renderAuth(message = '') {
     });
 }
 
-async function loadApplication(continueAs = 'business', preferredBusinessId = null) {
+async function loadApplication(
+    continueAs = localStorage.getItem('business-tracker-active-role') || 'business',
+    preferredBusinessId = null
+) {
     const { data: { user }, error } = await supabase.auth.getUser();
 
     if (!user) {
@@ -402,6 +408,7 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
         currentVendor = null;
         currentBusinessRole = null;
         businessMemberships = [];
+        currentCustomerRecords = [];
         renderAuth(error?.name === 'AuthSessionMissingError' ? '' : error?.message || '');
         return;
     }
@@ -424,7 +431,7 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
 
     const { data: memberships, error: membershipError } = await supabase
         .from('business_members')
-        .select('vendor_id, role, vendors(id, owner_name, business_name, phone, address, upi_id, created_at)')
+        .select('vendor_id, role, vendors(id, owner_name, business_name, phone, address, upi_id, bank_account_name, bank_account_number, bank_ifsc, created_at)')
         .eq('user_id', user.id);
 
     if (membershipError) {
@@ -445,21 +452,6 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
             role: membership.role
         }));
 
-    if (continueAs !== 'customer' && businessMemberships.length) {
-        const preferredId = preferredBusinessId
-            || localStorage.getItem('business-tracker-active-business');
-        const selectedMembership = businessMemberships.find(
-            membership => membership.business.id === preferredId
-        ) || businessMemberships[0];
-        currentRole = 'vendor';
-        currentVendor = selectedMembership.business;
-        currentBusinessRole = selectedMembership.role;
-        localStorage.setItem('business-tracker-active-business', currentVendor.id);
-        currentCustomerRecords = [];
-        await renderDashboard();
-        return;
-    }
-
     const { error: claimError } = await supabase.rpc('claim_customer_records');
     if (claimError) {
         app.innerHTML = `<div class="center-card">
@@ -474,7 +466,7 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
 
     const { data: customerRecords, error: customerError } = await supabase
         .from('customers')
-        .select('id, name, phone, vendor_id, vendors(id, business_name, upi_id, phone)')
+        .select('id, name, phone, vendor_id, vendors(id, business_name, phone, upi_id, bank_account_name, bank_account_number, bank_ifsc)')
         .eq('auth_user_id', user.id);
 
     if (customerError) {
@@ -485,16 +477,38 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
         return;
     }
 
-    if (continueAs === 'customer' && customerRecords?.length) {
+    currentCustomerRecords = customerRecords || [];
+
+    if (continueAs === 'customer' && currentCustomerRecords.length) {
         currentRole = 'customer';
         currentVendor = null;
         currentBusinessRole = null;
-        currentCustomerRecords = customerRecords;
+        localStorage.setItem('business-tracker-active-role', 'customer');
+        selectedSection = 'bills';
         await renderCustomerPortal();
         return;
     }
 
-    if (continueAs === 'customer') {
+    if (businessMemberships.length) {
+        const preferredId = preferredBusinessId
+            || localStorage.getItem('business-tracker-active-business');
+        const selectedMembership = businessMemberships.find(
+            membership => membership.business.id === preferredId
+        ) || businessMemberships[0];
+        currentRole = 'vendor';
+        currentVendor = selectedMembership.business;
+        currentBusinessRole = selectedMembership.role;
+        localStorage.setItem('business-tracker-active-business', currentVendor.id);
+        localStorage.setItem('business-tracker-active-role', 'vendor');
+        selectedSection = 'overview';
+        await renderDashboard();
+        if (continueAs === 'customer' && !currentCustomerRecords.length) {
+            showMessage('No customer account is linked to this phone yet. Opened your business workspace instead.');
+        }
+        return;
+    }
+
+    if (continueAs === 'customer' && !currentCustomerRecords.length) {
         const { error: signOutError } = await supabase.auth.signOut();
         if (signOutError) {
             app.innerHTML = `<div class="center-card">
@@ -509,6 +523,7 @@ async function loadApplication(continueAs = 'business', preferredBusinessId = nu
     }
 
     currentRole = 'vendor';
+    localStorage.setItem('business-tracker-active-role', 'vendor');
     currentBusinessRole = null;
     currentCustomerRecords = [];
     renderVendorRegistration();
@@ -565,18 +580,25 @@ function renderVendorRegistration() {
 
 function renderLayout(content) {
     const navigation = currentRole === 'customer'
-        ? [['bills', 'My bills', 'Bills']]
+        ? [['bills', 'My bills', 'Bills'], ['orders', 'Place orders', 'Orders']]
         : [
             ['overview', 'Overview', 'Home'],
             ['products', 'Products', 'Stock'],
             ['customers', 'Customers', 'People'],
             ['purchases', 'Stock purchases', 'Buy'],
+            ['orders', 'Daily orders', 'Orders'],
             ['sales', 'Sales', 'Sales'],
             ['expenses', 'Expenses', 'Expenses']
         ];
     const heading = currentRole === 'customer'
-        ? 'Customer bills'
+        ? 'Customer portal'
         : currentVendor.business_name;
+    const roleSwitcher = businessMemberships.length && currentCustomerRecords.length
+        ? `<div class="role-switcher" role="group" aria-label="Switch account view">
+            <button type="button" data-role-switch="vendor" aria-pressed="${currentRole === 'vendor'}" class="${currentRole === 'vendor' ? 'selected' : ''}">Business</button>
+            <button type="button" data-role-switch="customer" aria-pressed="${currentRole === 'customer'}" class="${currentRole === 'customer' ? 'selected' : ''}">Customer</button>
+        </div>`
+        : '';
     const businessSwitcher = currentRole === 'vendor' && businessMemberships.length > 1
         ? `<label class="business-switcher">
             <span>Business</span>
@@ -591,7 +613,7 @@ function renderLayout(content) {
         : '';
 
     app.innerHTML = `
-        <div class="layout">
+        <div class="layout" data-role="${currentRole}">
             <aside class="sidebar">
                 ${brandLockup()}
 
@@ -617,6 +639,7 @@ function renderLayout(content) {
                         <p class="muted">${currentRole === 'customer' ? 'Bills shared by your businesses' : 'Your Business. Simplified.'}</p>
                     </div>
                     <div class="topbar-actions">
+                        ${roleSwitcher}
                         ${businessSwitcher}
                         <button id="profileButton" class="icon-button profile-button" type="button" aria-label="Profile" title="Profile">
                             <span class="profile-avatar">
@@ -643,11 +666,7 @@ function renderLayout(content) {
         button.addEventListener('click', () => {
             selectedSection = button.dataset.section;
             dashboardDrilldown = null;
-            if (currentRole === 'customer') {
-                renderCustomerPortal();
-            } else {
-                renderDashboard();
-            }
+            renderDashboard();
         });
     });
 
@@ -655,12 +674,42 @@ function renderLayout(content) {
         selectedProfilePage = 'home';
         renderProfile();
     });
+    document.querySelectorAll('[data-role-switch]').forEach(button => {
+        button.addEventListener('click', () => switchRole(button.dataset.roleSwitch));
+    });
     const switcher = document.getElementById('businessSwitcher');
     if (switcher) {
         switcher.addEventListener('change', () => {
             switchBusiness(switcher.value);
         });
     }
+}
+
+function switchRole(role) {
+    if (role === currentRole) return;
+
+    if (role === 'customer' && currentCustomerRecords.length) {
+        currentRole = 'customer';
+        currentVendor = null;
+        currentBusinessRole = null;
+        selectedSection = 'bills';
+    } else if (role === 'vendor' && businessMemberships.length) {
+        const preferredId = localStorage.getItem('business-tracker-active-business');
+        const membership = businessMemberships.find(
+            item => item.business.id === preferredId
+        ) || businessMemberships[0];
+        currentRole = 'vendor';
+        currentVendor = membership.business;
+        currentBusinessRole = membership.role;
+        selectedSection = 'overview';
+    } else {
+        return;
+    }
+
+    localStorage.setItem('business-tracker-active-role', currentRole);
+    selectedProfilePage = 'home';
+    dashboardDrilldown = null;
+    renderDashboard();
 }
 
 async function switchBusiness(businessId) {
@@ -694,7 +743,11 @@ async function switchBusiness(businessId) {
 
 async function renderDashboard() {
     if (currentRole === 'customer') {
-        await renderCustomerPortal();
+        if (selectedSection === 'orders') {
+            await renderCustomerOrders();
+        } else {
+            await renderCustomerPortal();
+        }
         return;
     }
 
@@ -709,6 +762,10 @@ async function renderDashboard() {
     }
     if (selectedSection === 'purchases') {
         await renderPurchases();
+        return;
+    }
+    if (selectedSection === 'orders') {
+        await renderDailyOrders();
         return;
     }
     if (selectedSection === 'sales') {
@@ -1160,9 +1217,22 @@ async function renderCustomers() {
 
 function vendorContactMarkup(vendor) {
     const phone = e164Phone(vendor?.phone);
-    return phone
-        ? `<a class="vendor-contact" href="tel:${escapeHtml(phone)}">Call ${escapeHtml(phone)}</a>`
-        : '<span class="form-hint">No contact number listed</span>';
+    const bankDetails = vendor?.bank_account_number
+        ? `<div class="vendor-bank-details">
+            <strong>Bank transfer</strong>
+            ${vendor.bank_account_name ? `<span>Account name: ${escapeHtml(vendor.bank_account_name)}</span>` : ''}
+            <span>Account number: <code>${escapeHtml(vendor.bank_account_number)}</code></span>
+            ${vendor.bank_ifsc ? `<span>IFSC: <code>${escapeHtml(vendor.bank_ifsc)}</code></span>` : ''}
+        </div>`
+        : '';
+    return `<div class="vendor-contact-details">
+        ${phone ? `<a class="vendor-contact" href="tel:${escapeHtml(phone)}">Call ${escapeHtml(phone)}</a>` : ''}
+        ${vendor?.upi_id ? `<span><strong>UPI ID:</strong> <code>${escapeHtml(vendor.upi_id)}</code></span>` : ''}
+        ${bankDetails}
+        ${!phone && !vendor?.upi_id && !vendor?.bank_account_number
+            ? '<span class="form-hint">No payment or contact details listed.</span>'
+            : ''}
+    </div>`;
 }
 
 function addTransactionLine(container, products, mode, onSaleProductChange = null) {
@@ -1426,6 +1496,97 @@ async function renderExpenses() {
     });
 }
 
+function bindCustomerAutocomplete(customers, onSelect) {
+    const input = document.getElementById('saleCustomerSearch');
+    const selected = document.getElementById('saleCustomer');
+    const list = document.getElementById('saleCustomerOptions');
+    let matches = [];
+    let activeIndex = -1;
+
+    const close = () => {
+        list.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        activeIndex = -1;
+    };
+    const selectCustomer = customer => {
+        selected.value = customer.id;
+        input.value = `${customer.name}${customer.phone ? ` · ${customer.phone}` : ''}`;
+        close();
+        onSelect(customer.id);
+    };
+    const renderMatches = () => {
+        const query = input.value.trim().toLocaleLowerCase();
+        const digits = query.replace(/\D/g, '');
+        const ranked = customers.map(customer => {
+            const name = customer.name.toLocaleLowerCase();
+            const phone = String(customer.phone || '').toLocaleLowerCase();
+            const phoneDigits = phone.replace(/\D/g, '');
+            let rank = 0;
+            if (query) {
+                if (name.startsWith(query)) rank = 0;
+                else if (digits && phoneDigits.startsWith(digits)) rank = 1;
+                else if (name.includes(query)) rank = 2;
+                else if (digits && phoneDigits.includes(digits)) rank = 3;
+                else rank = Number.POSITIVE_INFINITY;
+            }
+            return { customer, rank };
+        }).filter(item => Number.isFinite(item.rank))
+            .sort((first, second) => first.rank - second.rank
+                || first.customer.name.localeCompare(second.customer.name));
+        matches = ranked.map(item => item.customer);
+        activeIndex = -1;
+        list.innerHTML = matches.length
+            ? matches.map((customer, index) => `
+                <button class="customer-suggestion" type="button" role="option"
+                    aria-selected="false" data-customer-index="${index}">
+                    <strong>${escapeHtml(customer.name)}</strong>
+                    <small>${escapeHtml(customer.phone || 'No phone number')}</small>
+                </button>
+            `).join('')
+            : '<span class="customer-suggestions-empty">No matching customer</span>';
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+    };
+    const activate = index => {
+        const options = [...list.querySelectorAll('.customer-suggestion')];
+        if (!options.length) return;
+        activeIndex = (index + options.length) % options.length;
+        options.forEach((option, optionIndex) => {
+            option.classList.toggle('active', optionIndex === activeIndex);
+            option.setAttribute('aria-selected', String(optionIndex === activeIndex));
+        });
+        options[activeIndex].scrollIntoView({ block: 'nearest' });
+    };
+
+    input.addEventListener('focus', renderMatches);
+    input.addEventListener('input', () => {
+        selected.value = '';
+        onSelect('');
+        renderMatches();
+    });
+    input.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            if (list.hidden) renderMatches();
+            activate(activeIndex + 1);
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            activate(activeIndex < 0 ? matches.length - 1 : activeIndex - 1);
+        } else if (event.key === 'Enter' && !list.hidden) {
+            event.preventDefault();
+            const customer = matches[activeIndex < 0 ? 0 : activeIndex];
+            if (customer) selectCustomer(customer);
+        } else if (event.key === 'Escape') {
+            close();
+        }
+    });
+    list.addEventListener('click', event => {
+        const option = event.target.closest('[data-customer-index]');
+        if (option) selectCustomer(matches[Number(option.dataset.customerIndex)]);
+    });
+    input.addEventListener('blur', () => window.setTimeout(close, 120));
+}
+
 async function renderSales() {
     const customerId = dashboardDrilldown?.section === 'sales'
         ? dashboardDrilldown.customerId
@@ -1499,10 +1660,13 @@ async function renderSales() {
                 <div class="form-grid">
                     ${dateFieldMarkup('saleDate', 'Sale date')}
                     <label>Customer
-                        <select id="saleCustomer" required>
-                            <option value="">Choose customer</option>
-                            ${customers.map(customer => `<option value="${customer.id}">${escapeHtml(customer.name)} · ${escapeHtml(customer.phone || '')}</option>`).join('')}
-                        </select>
+                        <div class="customer-autocomplete">
+                            <input id="saleCustomerSearch" type="search" role="combobox"
+                                aria-autocomplete="list" aria-expanded="false"
+                                aria-controls="saleCustomerOptions" placeholder="Search name or phone" autocomplete="off">
+                            <input id="saleCustomer" type="hidden" required>
+                            <div id="saleCustomerOptions" class="customer-suggestions" role="listbox" hidden></div>
+                        </div>
                     </label>
                 </div>
                 <h3>Products sold</h3>
@@ -1591,11 +1755,17 @@ async function renderSales() {
         document.getElementById('addSaleItem').addEventListener('click', () => {
             addTransactionLine(itemContainer, products, 'sale', updateSalePrice);
         });
-        document.getElementById('saleCustomer').addEventListener('change', () => {
+        bindCustomerAutocomplete(customers, () => {
             itemContainer.querySelectorAll('.transaction-line').forEach(updateSalePrice);
         });
         document.getElementById('saleForm').addEventListener('submit', async event => {
             event.preventDefault();
+            const selectedCustomerId = document.getElementById('saleCustomer').value;
+            if (!selectedCustomerId) {
+                showMessage('Choose a customer from the matching list before saving the bill.', 'error');
+                document.getElementById('saleCustomerSearch').focus();
+                return;
+            }
             const items = [...itemContainer.querySelectorAll('.transaction-line')].map(row => ({
                 product_id: row.querySelector('.item-product').value,
                 quantity: Number(row.querySelector('.item-quantity').value)
@@ -1607,7 +1777,7 @@ async function renderSales() {
 
             const { error } = await supabase.rpc('record_sale', {
                 p_vendor_id: currentVendor.id,
-                p_customer_id: document.getElementById('saleCustomer').value,
+                p_customer_id: selectedCustomerId,
                 p_sale_date: document.getElementById('saleDate').value,
                 p_items: items,
                 p_paid: document.getElementById('salePaid').checked
@@ -1654,8 +1824,549 @@ function upiPaymentLink(sale, vendor, dueAmount) {
     return `upi://pay?${parameters.toString()}`;
 }
 
+function tomorrowDateString() {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return localDateString(tomorrow);
+}
+
+function googleMapsLink(latitude, longitude, address = '') {
+    const query = Number.isFinite(Number(latitude)) && Number.isFinite(Number(longitude))
+        ? `${latitude},${longitude}`
+        : address;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+function loadRazorpayCheckout() {
+    if (window.Razorpay) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const existingScript = document.querySelector('script[data-razorpay-checkout]');
+        if (existingScript) {
+            existingScript.addEventListener('load', resolve, { once: true });
+            existingScript.addEventListener('error', () => reject(new Error('Could not load Razorpay Checkout.')), { once: true });
+            return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        script.dataset.razorpayCheckout = 'true';
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('Could not load Razorpay Checkout.'));
+        document.head.append(script);
+    });
+}
+
+async function startRazorpayPayment(vendorId, saleIds, button) {
+    if (button?.disabled) return;
+    if (button) {
+        button.disabled = true;
+        button.dataset.originalLabel = button.textContent.trim();
+        button.textContent = 'Connecting to Razorpay…';
+    }
+
+    try {
+        const { data: order, error } = await supabase.functions.invoke('create-razorpay-order', {
+            body: { vendorId, saleIds }
+        });
+        if (error) throw new Error(error.message || 'Could not start the Razorpay payment.');
+        await loadRazorpayCheckout();
+        const checkout = new window.Razorpay({
+            key: order.keyId,
+            amount: order.amount,
+            currency: order.currency,
+            name: currentCustomerRecords.find(record => record.vendor_id === vendorId)?.vendors?.business_name || 'Vendora',
+            description: saleIds.length === 1 ? 'Customer bill payment' : 'Outstanding bills payment',
+            order_id: order.orderId,
+            prefill: {
+                contact: e164Phone(currentUser?.phone) || ''
+            },
+            method: { upi: true },
+            theme: { color: '#6d28d9' },
+            handler: async response => {
+                const { data, error: verifyError } = await supabase.functions.invoke('verify-razorpay-payment', {
+                    body: {
+                        intentId: order.intentId,
+                        orderId: response.razorpay_order_id,
+                        paymentId: response.razorpay_payment_id,
+                        signature: response.razorpay_signature
+                    }
+                });
+                if (verifyError) {
+                    showMessage(`Razorpay is confirming the payment. The vendor bill will update after verification. ${verifyError.message || ''}`.trim(), 'error');
+                    return;
+                }
+                if (data?.pending) {
+                    showMessage(data.message, 'success');
+                    return;
+                }
+                await renderCustomerPortal();
+                showMessage('Payment verified. The bill is marked paid.');
+            }
+        });
+        checkout.on('payment.failed', response => {
+            showMessage(response.error?.description || 'Razorpay could not complete the payment.', 'error');
+        });
+        checkout.open();
+    } catch (error) {
+        showMessage(error.message || 'Could not start the Razorpay payment.', 'error');
+    } finally {
+        if (button?.isConnected) {
+            button.disabled = false;
+            button.textContent = button.dataset.originalLabel || 'Pay with Razorpay UPI';
+        }
+    }
+}
+
+async function renderCustomerOrders() {
+    const customerIds = currentCustomerRecords.map(customer => customer.id);
+    const vendorIds = [...new Set(currentCustomerRecords.map(customer => customer.vendor_id))];
+    if (!customerIds.length || !vendorIds.length) {
+        renderLayout('<div class="panel"><p class="muted">No linked businesses are ready to take orders yet.</p></div>');
+        return;
+    }
+
+    const today = localDateString(new Date());
+    const minimumDate = tomorrowDateString();
+    if (!selectedCustomerOrderDate || selectedCustomerOrderDate < minimumDate) {
+        selectedCustomerOrderDate = minimumDate;
+    }
+    const orderDate = selectedCustomerOrderDate;
+    const materialized = await Promise.all(vendorIds.map(vendorId => supabase.rpc('materialize_customer_orders', {
+        p_vendor_id: vendorId,
+        p_order_date: orderDate
+    })));
+    const materializationError = materialized.find(result => result.error);
+    if (materializationError) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(materializationError.error))}</p>`);
+        return;
+    }
+
+    const [locationsResult, productsResult, ordersResult, schedulesResult, priceResult] = await Promise.all([
+        supabase.from('customer_locations')
+            .select('id, vendor_id, customer_id, label, address, latitude, longitude')
+            .in('customer_id', customerIds)
+            .order('created_at', { ascending: false }),
+        supabase.from('products')
+            .select('id, vendor_id, name, unit, selling_price')
+            .in('vendor_id', vendorIds)
+            .eq('is_active', true)
+            .order('name'),
+        supabase.from('customer_orders')
+            .select('id, vendor_id, customer_id, scheduled_for, location_label, location_address, latitude, longitude, status, vendors(business_name), customer_order_items(quantity, unit_price, total_amount, products(name, unit))')
+            .in('customer_id', customerIds)
+            .gte('scheduled_for', today)
+            .order('scheduled_for'),
+        supabase.from('customer_order_schedules')
+            .select('id, vendor_id, customer_id, starts_on, active, vendors(business_name), customer_locations(label, address), customer_order_schedule_items(quantity, unit_price, products(name, unit))')
+            .in('customer_id', customerIds)
+            .order('starts_on'),
+        supabase.from('customer_product_prices')
+            .select('customer_id, product_id, price')
+            .in('customer_id', customerIds)
+    ]);
+    const failedResult = [locationsResult, productsResult, ordersResult, schedulesResult, priceResult]
+        .find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
+        return;
+    }
+
+    const businesses = [...new Map(currentCustomerRecords.map(customer => [
+        customer.vendor_id,
+        { id: customer.vendor_id, name: customer.vendors?.business_name || 'Business' }
+    ])).values()];
+    const locations = locationsResult.data || [];
+    let editingLocationId = null;
+    const products = productsResult.data || [];
+    const prices = new Map((priceResult.data || []).map(rule => [
+        `${rule.customer_id}:${rule.product_id}`,
+        Number(rule.price)
+    ]));
+    const productOptions = vendorId => products
+        .filter(product => product.vendor_id === vendorId)
+        .map(product => {
+            const customer = currentCustomerRecords.find(record => record.vendor_id === vendorId);
+            const price = prices.get(`${customer?.id}:${product.id}`) ?? Number(product.selling_price);
+            return `<option value="${product.id}">${escapeHtml(product.name)} · ${formatMoney(price)} / ${escapeHtml(product.unit)}</option>`;
+        }).join('');
+    const locationOptions = vendorId => locations
+        .filter(location => location.vendor_id === vendorId)
+        .map(location => `<option value="${location.id}">${escapeHtml(location.label)} · ${escapeHtml(location.address)}</option>`)
+        .join('');
+    const orders = ordersResult.data || [];
+    const schedules = schedulesResult.data || [];
+
+    renderLayout(`
+        <div class="section-heading">
+            <div>
+                <h1>Place an order</h1>
+                <p class="muted">Choose products and a saved GPS location. Orders must be scheduled at least one day ahead.</p>
+            </div>
+        </div>
+        <form id="customerLocationForm" class="panel settings-form">
+            <h3>Save a delivery location</h3>
+            <div class="form-grid">
+                <label>Business
+                    <select id="locationVendor" required>
+                        ${businesses.map(business => `<option value="${business.id}">${escapeHtml(business.name)}</option>`).join('')}
+                    </select>
+                </label>
+                <label>Location name<input id="locationLabel" required placeholder="Home, shop, etc."></label>
+                <label class="form-grid-full">Delivery address<textarea id="locationAddress" required placeholder="Street, area, city"></textarea></label>
+            </div>
+            <input id="locationLatitude" type="hidden">
+            <input id="locationLongitude" type="hidden">
+            <button id="useCurrentLocation" class="secondary-button" type="button">Use current GPS location</button>
+            <p id="locationCoordinates" class="form-hint">Allow location access to save an accurate map pin.</p>
+            <button id="cancelLocationEdit" class="secondary-button" type="button" hidden>Cancel edit</button>
+            <button class="primary-button" type="submit">Save location</button>
+        </form>
+        <section class="panel">
+            <h3>Saved delivery locations</h3>
+            <p class="form-hint">Location edits apply to future orders. Existing order details keep the delivery pin saved when they were placed.</p>
+            ${locations.length ? `<div class="customer-order-list">${locations.map(location => `
+                <article class="customer-order-card saved-location-card">
+                    <div><strong>${escapeHtml(location.label)}</strong><span>${escapeHtml(location.address)}</span></div>
+                    <div class="customer-order-footer">
+                        <a class="text-button" href="${escapeHtml(googleMapsLink(location.latitude, location.longitude, location.address))}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a>
+                        <button class="secondary-button" type="button" data-edit-location="${location.id}">Edit location</button>
+                    </div>
+                </article>
+            `).join('')}</div>` : '<p class="muted">No saved delivery locations yet.</p>'}
+        </section>
+
+        <form id="customerOrderForm" class="panel transaction-form">
+            <h3>Schedule an order</h3>
+            <div class="form-grid">
+                <label>Business
+                    <select id="orderVendor" required>
+                        ${businesses.map(business => `<option value="${business.id}">${escapeHtml(business.name)}</option>`).join('')}
+                    </select>
+                </label>
+                <label>Delivery location
+                    <select id="orderLocation" required></select>
+                </label>
+                ${dateFieldMarkup('customerOrderDate', 'Delivery date', orderDate, minimumDate)}
+                <label class="order-repeat-option">
+                    <input id="orderRepeatsDaily" type="checkbox">
+                    Repeat this order every day from the selected date
+                </label>
+            </div>
+            <h3>Products</h3>
+            <div id="customerOrderItems" class="customer-order-lines"></div>
+            <button id="addCustomerOrderItem" class="secondary-button" type="button">Add product</button>
+            <button class="primary-button" type="submit">Place scheduled order</button>
+        </form>
+
+        <section class="panel">
+            <h3>Upcoming orders</h3>
+            ${orders.length ? `<div class="customer-order-list">${orders.map(order => {
+                const total = (order.customer_order_items || []).reduce((sum, item) => sum + Number(item.total_amount), 0);
+                return `<article class="customer-order-card">
+                    <div class="sale-card-heading">
+                        <div><strong>${escapeHtml(order.vendors?.business_name || 'Business')}</strong><span>${escapeHtml(order.scheduled_for)} · ${escapeHtml(order.location_label)}</span></div>
+                        <span class="order-status ${escapeHtml(order.status)}">${escapeHtml(order.status)}</span>
+                    </div>
+                    <ul>${(order.customer_order_items || []).map(item => `
+                        <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
+                    `).join('')}</ul>
+                    <div class="customer-order-footer">
+                        <strong>${formatMoney(total)}</strong>
+                        <a class="text-button" href="${escapeHtml(googleMapsLink(order.latitude, order.longitude, order.location_address))}" target="_blank" rel="noopener noreferrer">Open location in Google Maps</a>
+                    </div>
+                </article>`;
+            }).join('')}</div>` : '<p class="muted">No upcoming orders yet.</p>'}
+        </section>
+
+        <section class="panel">
+            <h3>Daily routines</h3>
+            ${schedules.length ? `<div class="customer-order-list">${schedules.map(schedule => `
+                <article class="customer-order-card">
+                    <div class="sale-card-heading">
+                        <div><strong>${escapeHtml(schedule.vendors?.business_name || 'Business')}</strong><span>Every day from ${escapeHtml(schedule.starts_on)} · ${escapeHtml(schedule.customer_locations?.label || 'Delivery location')}</span></div>
+                        <span class="order-status ${schedule.active ? 'active' : 'cancelled'}">${schedule.active ? 'Active' : 'Cancelled'}</span>
+                    </div>
+                    <ul>${(schedule.customer_order_schedule_items || []).map(item => `
+                        <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
+                    `).join('')}</ul>
+                    ${schedule.active ? `<button class="text-button" type="button" data-cancel-order-schedule="${schedule.id}">Stop daily orders</button>` : ''}
+                </article>
+            `).join('')}</div>` : '<p class="muted">No daily order routines.</p>'}
+        </section>
+        <section class="panel">
+            <h3>Business payment details</h3>
+            <div class="customer-business-payment-list">${businesses.map(business => {
+                const vendor = currentCustomerRecords.find(customer => customer.vendor_id === business.id)?.vendors;
+                return `<article><strong>${escapeHtml(business.name)}</strong>${vendorContactMarkup(vendor)}</article>`;
+            }).join('')}</div>
+        </section>
+        <div id="message" class="message" hidden></div>
+    `);
+
+    const updateLocationOptions = () => {
+        const selectedVendor = document.getElementById('locationVendor').value;
+        const select = document.getElementById('orderLocation');
+        const options = locationOptions(selectedVendor);
+        select.innerHTML = options
+            ? `<option value="">Choose saved location</option>${options}`
+            : '<option value="">Save a delivery location first</option>';
+        select.disabled = !options;
+    };
+    const updateProductOptions = () => {
+        const selectedVendor = document.getElementById('orderVendor').value;
+        document.querySelectorAll('.customer-order-product').forEach(select => {
+            select.innerHTML = `<option value="">Choose product</option>${productOptions(selectedVendor)}`;
+        });
+    };
+    const appendOrderItem = () => {
+        const row = document.createElement('div');
+        row.className = 'customer-order-line';
+        row.innerHTML = `
+            <label>Product<select class="customer-order-product" required>
+                <option value="">Choose product</option>${productOptions(document.getElementById('orderVendor').value)}
+            </select></label>
+            <label>Quantity<input class="customer-order-quantity" type="number" min="0.01" step="0.01" value="1" required></label>
+            <button class="remove-line" type="button">Remove</button>
+        `;
+        row.querySelector('.remove-line').addEventListener('click', () => {
+            if (document.querySelectorAll('.customer-order-line').length > 1) row.remove();
+        });
+        document.getElementById('customerOrderItems').append(row);
+    };
+
+    updateLocationOptions();
+    appendOrderItem();
+    document.getElementById('locationVendor').addEventListener('change', updateLocationOptions);
+    document.getElementById('orderVendor').addEventListener('change', () => {
+        updateLocationOptions();
+        updateProductOptions();
+    });
+    document.getElementById('addCustomerOrderItem').addEventListener('click', appendOrderItem);
+    document.getElementById('customerOrderDate').addEventListener('change', event => {
+        selectedCustomerOrderDate = event.target.value;
+        if (selectedCustomerOrderDate >= minimumDate) renderCustomerOrders();
+    });
+    document.getElementById('useCurrentLocation').addEventListener('click', () => {
+        const button = document.getElementById('useCurrentLocation');
+        const status = document.getElementById('locationCoordinates');
+        if (!navigator.geolocation) {
+            showMessage('This browser does not support GPS location.', 'error');
+            return;
+        }
+        button.disabled = true;
+        button.textContent = 'Finding location…';
+        navigator.geolocation.getCurrentPosition(position => {
+            document.getElementById('locationLatitude').value = String(position.coords.latitude);
+            document.getElementById('locationLongitude').value = String(position.coords.longitude);
+            status.innerHTML = `GPS location saved: ${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)} · <a href="${escapeHtml(googleMapsLink(position.coords.latitude, position.coords.longitude))}" target="_blank" rel="noopener noreferrer">Check on Google Maps</a>`;
+            button.disabled = false;
+            button.textContent = 'Refresh GPS location';
+        }, error => {
+            button.disabled = false;
+            button.textContent = 'Use current GPS location';
+            showMessage(error.message || 'Could not access GPS location. Check browser permissions.', 'error');
+        }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+    document.querySelectorAll('[data-edit-location]').forEach(button => {
+        button.addEventListener('click', () => {
+            const location = locations.find(item => item.id === button.dataset.editLocation);
+            if (!location) return;
+            editingLocationId = location.id;
+            document.getElementById('locationVendor').value = location.vendor_id;
+            document.getElementById('locationVendor').disabled = true;
+            document.getElementById('locationLabel').value = location.label;
+            document.getElementById('locationAddress').value = location.address;
+            document.getElementById('locationLatitude').value = String(location.latitude);
+            document.getElementById('locationLongitude').value = String(location.longitude);
+            document.getElementById('locationCoordinates').innerHTML = `GPS location: ${Number(location.latitude).toFixed(6)}, ${Number(location.longitude).toFixed(6)} · <a href="${escapeHtml(googleMapsLink(location.latitude, location.longitude, location.address))}" target="_blank" rel="noopener noreferrer">Check on Google Maps</a>`;
+            document.getElementById('customerLocationForm').querySelector('[type="submit"]').textContent = 'Update location';
+            document.getElementById('cancelLocationEdit').hidden = false;
+            updateLocationOptions();
+            document.getElementById('customerLocationForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+    });
+    document.getElementById('cancelLocationEdit').addEventListener('click', () => {
+        editingLocationId = null;
+        const form = document.getElementById('customerLocationForm');
+        form.reset();
+        document.getElementById('locationVendor').disabled = false;
+        document.getElementById('locationLatitude').value = '';
+        document.getElementById('locationLongitude').value = '';
+        document.getElementById('locationCoordinates').textContent = 'Allow location access to save an accurate map pin.';
+        form.querySelector('[type="submit"]').textContent = 'Save location';
+        document.getElementById('cancelLocationEdit').hidden = true;
+        updateLocationOptions();
+    });
+    document.getElementById('customerLocationForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const latitude = Number(document.getElementById('locationLatitude').value);
+        const longitude = Number(document.getElementById('locationLongitude').value);
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+            showMessage('Use GPS location before saving so the map pin is accurate.', 'error');
+            return;
+        }
+        const customer = currentCustomerRecords.find(record => record.vendor_id === document.getElementById('locationVendor').value);
+        if (!customer) {
+            showMessage('Choose a linked business before saving this location.', 'error');
+            return;
+        }
+        const locationData = {
+            vendor_id: customer.vendor_id,
+            customer_id: customer.id,
+            label: document.getElementById('locationLabel').value.trim(),
+            address: document.getElementById('locationAddress').value.trim(),
+            latitude,
+            longitude
+        };
+        const result = editingLocationId
+            ? await supabase.from('customer_locations')
+                .update(locationData)
+                .eq('id', editingLocationId)
+                .eq('customer_id', customer.id)
+                .eq('vendor_id', customer.vendor_id)
+                .select('id')
+                .maybeSingle()
+            : await supabase.from('customer_locations').insert(locationData);
+        const { data: savedLocation, error } = result;
+        if (error) {
+            showMessage(readableError(error), 'error');
+            return;
+        }
+        if (editingLocationId && !savedLocation) {
+            showMessage('This saved location could not be updated. Refresh and try again.', 'error');
+            return;
+        }
+        await renderCustomerOrders();
+        showMessage(editingLocationId ? 'Delivery location updated.' : 'Delivery location saved with its GPS pin.');
+    });
+    document.getElementById('customerOrderForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const vendorId = document.getElementById('orderVendor').value;
+        const date = document.getElementById('customerOrderDate').value;
+        const items = [...document.querySelectorAll('.customer-order-line')].map(row => ({
+            product_id: row.querySelector('.customer-order-product').value,
+            quantity: Number(row.querySelector('.customer-order-quantity').value)
+        }));
+        if (date < minimumDate || items.some(item => !item.product_id || item.quantity <= 0)) {
+            showMessage('Choose a future delivery date, products and positive quantities.', 'error');
+            return;
+        }
+        const repeatsDaily = document.getElementById('orderRepeatsDaily').checked;
+        const { error } = await supabase.rpc(
+            repeatsDaily ? 'create_customer_order_schedule' : 'place_customer_order',
+            {
+                p_vendor_id: vendorId,
+                p_location_id: document.getElementById('orderLocation').value,
+                ...(repeatsDaily ? { p_starts_on: date } : { p_scheduled_for: date }),
+                p_items: items
+            }
+        );
+        if (error) {
+            showMessage(readableError(error), 'error');
+            return;
+        }
+        if (repeatsDaily) {
+            const { error: materializeError } = await supabase.rpc('materialize_customer_orders', {
+                p_vendor_id: vendorId,
+                p_order_date: date
+            });
+            if (materializeError) {
+                showMessage(readableError(materializeError), 'error');
+                return;
+            }
+        }
+        selectedCustomerOrderDate = date;
+        await renderCustomerOrders();
+        showMessage(repeatsDaily ? 'Daily order routine created.' : 'Scheduled order placed.');
+    });
+    document.querySelectorAll('[data-cancel-order-schedule]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const { error } = await supabase.rpc('cancel_customer_order_schedule', {
+                p_schedule_id: button.dataset.cancelOrderSchedule
+            });
+            if (error) {
+                showMessage(readableError(error), 'error');
+                return;
+            }
+            await renderCustomerOrders();
+        });
+    });
+}
+
+async function renderDailyOrders() {
+    const minimumDate = localDateString(new Date());
+    if (!selectedVendorOrdersDate || selectedVendorOrdersDate < minimumDate) {
+        selectedVendorOrdersDate = minimumDate;
+    }
+    const orderDate = selectedVendorOrdersDate;
+    const { error: materializeError } = await supabase.rpc('materialize_customer_orders', {
+        p_vendor_id: currentVendor.id,
+        p_order_date: orderDate
+    });
+    if (materializeError) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(materializeError))}</p>`);
+        return;
+    }
+    const { data: orders, error } = await supabase.from('customer_orders')
+        .select('id, scheduled_for, location_label, location_address, latitude, longitude, status, customers(name, phone), customer_order_items(quantity, unit_price, total_amount, products(name, unit))')
+        .eq('vendor_id', currentVendor.id)
+        .eq('scheduled_for', orderDate)
+        .order('created_at');
+    if (error) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+        return;
+    }
+
+    renderLayout(`
+        <div class="section-heading daily-orders-heading">
+            <div>
+                <h1>Daily orders</h1>
+                <p class="muted">Customer orders and daily routines for the selected delivery date.</p>
+            </div>
+            ${dateFieldMarkup('vendorOrdersDate', 'Delivery date', orderDate)}
+        </div>
+        ${orders?.length ? `<div class="customer-order-list">${orders.map(order => {
+            const total = (order.customer_order_items || []).reduce((sum, item) => sum + Number(item.total_amount), 0);
+            return `<article class="panel vendor-order-card">
+                <div class="sale-card-heading">
+                    <div><strong>${escapeHtml(order.customers?.name || 'Customer')}</strong><span>${escapeHtml(order.customers?.phone || '')} · ${escapeHtml(order.location_label)}</span></div>
+                    <span class="order-status ${escapeHtml(order.status)}">${escapeHtml(order.status)}</span>
+                </div>
+                <ul>${(order.customer_order_items || []).map(item => `
+                    <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
+                `).join('')}</ul>
+                <div class="customer-order-footer">
+                    <strong>${formatMoney(total)}</strong>
+                    <a class="text-button" href="${escapeHtml(googleMapsLink(order.latitude, order.longitude, order.location_address))}" target="_blank" rel="noopener noreferrer">Open delivery location in Google Maps</a>
+                </div>
+                <div class="order-action-row">
+                    ${order.status === 'pending' ? `<button class="secondary-button" type="button" data-order-status="accepted" data-order-id="${order.id}">Accept order</button>` : ''}
+                    ${order.status === 'accepted' ? `<button class="primary-button" type="button" data-order-status="completed" data-order-id="${order.id}">Mark completed</button>` : ''}
+                    ${!['completed', 'cancelled'].includes(order.status) ? `<button class="text-button" type="button" data-order-status="cancelled" data-order-id="${order.id}">Cancel</button>` : ''}
+                </div>
+            </article>`;
+        }).join('')}</div>` : '<div class="panel"><p class="muted">No orders are scheduled for this date.</p></div>'}
+        <div id="message" class="message" hidden></div>
+    `);
+    document.getElementById('vendorOrdersDate').addEventListener('change', event => {
+        selectedVendorOrdersDate = event.target.value;
+        renderDailyOrders();
+    });
+    document.querySelectorAll('[data-order-status]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const { error: updateError } = await supabase.from('customer_orders')
+                .update({ status: button.dataset.orderStatus })
+                .eq('vendor_id', currentVendor.id)
+                .eq('id', button.dataset.orderId);
+            if (updateError) {
+                showMessage(readableError(updateError), 'error');
+                return;
+            }
+            await renderDailyOrders();
+        });
+    });
+}
+
 async function renderCustomerPortal() {
-    selectedSection = 'bills';
     const customerIds = currentCustomerRecords.map(customer => customer.id);
     if (!customerIds.length) {
         renderLayout('<p class="muted">No business has linked a bill to your phone number yet.</p>');
@@ -1664,7 +2375,7 @@ async function renderCustomerPortal() {
 
     const { data: sales, error } = await supabase
         .from('sales')
-        .select('id, sale_date, total_amount, paid_amount, payment_status, vendors(business_name, upi_id, phone), sale_items(quantity, unit_price, total_amount, products(name, unit))')
+        .select('id, vendor_id, sale_date, total_amount, paid_amount, payment_status, vendors(business_name, upi_id, phone, bank_account_name, bank_account_number, bank_ifsc), sale_items(quantity, unit_price, total_amount, products(name, unit))')
         .in('customer_id', customerIds)
         .order('sale_date', { ascending: false });
 
@@ -1673,9 +2384,38 @@ async function renderCustomerPortal() {
         return;
     }
 
+    const outstandingByVendor = new Map();
+    for (const sale of sales || []) {
+        const due = Math.max(0, Number(sale.total_amount) - Number(sale.paid_amount));
+        if (!due) continue;
+        const group = outstandingByVendor.get(sale.vendor_id) || {
+            vendor: sale.vendors || {},
+            saleIds: [],
+            due: 0
+        };
+        group.saleIds.push(sale.id);
+        group.due += due;
+        outstandingByVendor.set(sale.vendor_id, group);
+    }
+
     renderLayout(`
         <h1>My bills</h1>
         <p class="muted">Signed in with ${escapeHtml(e164Phone(currentUser.phone) || 'your verified phone number')}.</p>
+        <div id="message" class="message" hidden></div>
+        ${outstandingByVendor.size ? `
+            <section class="panel pay-all-panel">
+                <h3>Pay outstanding bills</h3>
+                <p class="muted">Pay one bill at a time or settle all unpaid bills with each business.</p>
+                <div class="customer-order-list">
+                    ${[...outstandingByVendor.entries()].map(([vendorId, group]) => `
+                        <div class="pay-all-row">
+                            <span><strong>${escapeHtml(group.vendor.business_name || 'Business')}</strong><small>${group.saleIds.length} ${group.saleIds.length === 1 ? 'bill' : 'bills'} · ${formatMoney(group.due)}</small></span>
+                            <button class="primary-button" type="button" data-pay-vendor="${vendorId}">Pay all with Razorpay UPI</button>
+                        </div>
+                    `).join('')}
+                </div>
+            </section>
+        ` : ''}
         ${sales?.length ? `
             <div class="transaction-list">
                 ${sales.map(sale => {
@@ -1699,13 +2439,11 @@ async function renderCustomerPortal() {
                             <ul>${(sale.sale_items || []).map(item => `
                                 <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)} — ${formatMoney(item.total_amount)}</li>
                             `).join('')}</ul>
-                            ${dueAmount > 0 && paymentLink ? `
+                            ${dueAmount > 0 ? `
                                 <p class="bill-due">Due: <strong>${formatMoney(dueAmount)}</strong></p>
-                                <a class="primary-button upi-button" href="${escapeHtml(paymentLink)}">Pay with UPI</a>
-                                <p class="form-hint">After payment, the business must confirm receipt before this bill is marked paid.</p>
-                            ` : dueAmount > 0 ? `
-                                <p class="bill-due">Due: <strong>${formatMoney(dueAmount)}</strong></p>
-                                <p class="form-hint">Contact the business to arrange payment.</p>
+                                <button class="primary-button razorpay-pay-button" type="button"
+                                    data-pay-bill="${sale.id}" data-vendor-id="${sale.vendor_id}">Pay this bill with Razorpay UPI</button>
+                                ${paymentLink ? `<a class="text-button upi-fallback" href="${escapeHtml(paymentLink)}">Or pay directly with UPI</a>` : ''}
                             ` : ''}
                         </article>
                     `;
@@ -1722,6 +2460,21 @@ async function renderCustomerPortal() {
             `).join('')}</ul>
         </div>
     `);
+
+    document.querySelectorAll('[data-pay-bill]').forEach(button => {
+        button.addEventListener('click', () => startRazorpayPayment(
+            button.dataset.vendorId,
+            [button.dataset.payBill],
+            button
+        ));
+    });
+    document.querySelectorAll('[data-pay-vendor]').forEach(button => {
+        button.addEventListener('click', () => startRazorpayPayment(
+            button.dataset.payVendor,
+            outstandingByVendor.get(button.dataset.payVendor)?.saleIds || [],
+            button
+        ));
+    });
 }
 
 const guidedTourScenarios = [
@@ -1851,7 +2604,7 @@ const guidedTourScenarios = [
             {
                 title: 'Choose a customer',
                 description: 'Select the customer who is buying these products.',
-                target: '#saleCustomer',
+                target: '#saleCustomerSearch',
                 enter: async () => {
                     selectedSection = 'sales';
                     dashboardDrilldown = null;
@@ -2095,6 +2848,11 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             <label>Business name<input id="profileBusinessName" value="${escapeHtml(currentVendor.business_name || '')}" required></label>
             <label>Business address<textarea id="profileAddress">${escapeHtml(currentVendor.address || '')}</textarea></label>
             <label>UPI ID<input id="profileUpi" value="${escapeHtml(currentVendor.upi_id || '')}" placeholder="business@upi"></label>
+            <h4>Bank transfer details</h4>
+            <p class="form-hint">These details will be visible to customers linked to this business.</p>
+            <label>Account holder name<input id="profileBankAccountName" value="${escapeHtml(currentVendor.bank_account_name || '')}" autocomplete="off"></label>
+            <label>Bank account number<input id="profileBankAccountNumber" value="${escapeHtml(currentVendor.bank_account_number || '')}" inputmode="numeric" autocomplete="off"></label>
+            <label>IFSC code<input id="profileBankIfsc" value="${escapeHtml(currentVendor.bank_ifsc || '')}" autocapitalize="characters" autocomplete="off" placeholder="ABCD0123456"></label>
             <button class="primary-button" type="submit">Save business profile</button>
         </form>
     ` : page === 'business' && currentRole === 'vendor' ? `
@@ -2118,6 +2876,24 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             <label>UPI ID<input id="newBusinessUpi" placeholder="Optional, e.g. business@upi"></label>
             <button class="secondary-button" type="submit">Create business</button>
         </form>
+    ` : '';
+    const razorpaySettings = canManageBusiness && page === 'razorpay' ? `
+        <form id="razorpaySettingsForm" class="panel settings-form">
+            <h3>Razorpay for ${escapeHtml(currentVendor.business_name)}</h3>
+            <p class="muted">Payments settle directly into this business's Razorpay account. Secrets are sent to the server and encrypted; they are never shown again.</p>
+            <label>Razorpay Key ID<input id="razorpayKeyId" autocomplete="off" placeholder="rzp_live_..." required></label>
+            <label>Razorpay Key Secret<input id="razorpayKeySecret" type="password" autocomplete="new-password" required></label>
+            <label>Webhook secret<input id="razorpayWebhookSecret" type="password" autocomplete="new-password" required></label>
+            <div class="razorpay-webhook-details">
+                <strong>Webhook setup</strong>
+                <p class="form-hint">In your Razorpay dashboard, add this URL, enable the <code>payment.captured</code> event, and enter the same webhook secret above.</p>
+                <code>${escapeHtml(`${supabaseUrl.replace(/\/$/, '')}/functions/v1/razorpay-webhook`)}</code>
+            </div>
+            <p class="form-hint">Use test-mode keys while testing. A successful checkout is not marked paid until Razorpay's signature and captured payment are verified.</p>
+            <button class="primary-button" type="submit">Save Razorpay settings</button>
+        </form>
+    ` : page === 'razorpay' ? `
+        <div class="panel"><p class="muted">Only the business owner can configure Razorpay.</p></div>
     ` : '';
     const teamManagement = canManageBusiness && page === 'team' ? `
         <section class="panel team-panel">
@@ -2192,6 +2968,9 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         ...(canManageBusiness ? [
             { id: 'team', icon: 'team', title: 'Team access', description: 'Invite staff and manage access.', group: 'business' }
         ] : []),
+        ...(canManageBusiness ? [
+            { id: 'razorpay', icon: 'payments', title: 'Razorpay setup', description: "Connect this business's Razorpay account.", group: 'business' }
+        ] : []),
         ...(currentRole === 'vendor' ? [
             { id: 'notifications', icon: 'notifications', title: 'Notifications', description: 'Review customers with outstanding payments.', group: 'other' }
         ] : []),
@@ -2264,6 +3043,8 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
             ? `${businessChoices}${businessManagement}`
             : page === 'business'
                 ? vendorProfile
+                : page === 'razorpay'
+                    ? razorpaySettings
                 : page === 'team'
                     ? teamManagement
                     : page === 'notifications'
@@ -2581,11 +3362,24 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
     if (vendorProfileForm) {
         vendorProfileForm.addEventListener('submit', async event => {
             event.preventDefault();
+            const bankAccountNumber = document.getElementById('profileBankAccountNumber').value.replace(/\s+/g, '');
+            const bankIfsc = document.getElementById('profileBankIfsc').value.trim().toUpperCase();
+            if (bankAccountNumber && (!/^\d{6,20}$/.test(bankAccountNumber) || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc))) {
+                renderProfile('Enter a valid bank account number and IFSC code, or clear both bank fields.', 'error', 'business');
+                return;
+            }
+            if (!bankAccountNumber && bankIfsc) {
+                renderProfile('Enter the bank account number before adding an IFSC code.', 'error', 'business');
+                return;
+            }
             const updatedProfile = {
                 owner_name: document.getElementById('profileOwnerName').value.trim(),
                 business_name: document.getElementById('profileBusinessName').value.trim(),
                 address: document.getElementById('profileAddress').value.trim(),
-                upi_id: document.getElementById('profileUpi').value.trim() || null
+                upi_id: document.getElementById('profileUpi').value.trim() || null,
+                bank_account_name: document.getElementById('profileBankAccountName').value.trim() || null,
+                bank_account_number: bankAccountNumber || null,
+                bank_ifsc: bankIfsc || null
             };
             const { error } = await supabase
                 .from('vendors')
@@ -2596,7 +3390,37 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 return;
             }
             currentVendor = { ...currentVendor, ...updatedProfile };
+            currentCustomerRecords = currentCustomerRecords.map(record => record.vendor_id === currentVendor.id
+                ? { ...record, vendors: { ...record.vendors, ...updatedProfile } }
+                : record);
             renderProfile('Business profile saved.');
+        });
+    }
+
+    const razorpaySettingsForm = document.getElementById('razorpaySettingsForm');
+    if (razorpaySettingsForm) {
+        razorpaySettingsForm.addEventListener('submit', async event => {
+            event.preventDefault();
+            const keyId = document.getElementById('razorpayKeyId').value.trim();
+            const keySecret = document.getElementById('razorpayKeySecret').value.trim();
+            const webhookSecret = document.getElementById('razorpayWebhookSecret').value.trim();
+            if (!/^rzp_(test|live)_[A-Za-z0-9]+$/.test(keyId) || !keySecret || !webhookSecret) {
+                renderProfile('Enter a valid Razorpay Key ID, Key Secret and webhook secret.', 'error', 'razorpay');
+                return;
+            }
+            const { error } = await supabase.functions.invoke('configure-razorpay', {
+                body: {
+                    vendorId: currentVendor.id,
+                    keyId,
+                    keySecret,
+                    webhookSecret
+                }
+            });
+            if (error) {
+                renderProfile(error.message || 'Could not save Razorpay settings.', 'error', 'razorpay');
+                return;
+            }
+            renderProfile('Razorpay settings saved. Test a payment before accepting live payments.', 'success', 'razorpay');
         });
     }
 }

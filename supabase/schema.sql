@@ -9,8 +9,16 @@ create table if not exists public.vendors (
     phone text,
     address text,
     upi_id text,
+    bank_account_name text,
+    bank_account_number text,
+    bank_ifsc text,
     created_at timestamptz not null default now()
 );
+
+alter table public.vendors
+    add column if not exists bank_account_name text,
+    add column if not exists bank_account_number text,
+    add column if not exists bank_ifsc text;
 
 -- A vendor row is a business workspace; its ID remains stable during migration.
 alter table public.vendors
@@ -165,6 +173,128 @@ create table if not exists public.expenses (
     created_at timestamptz not null default now()
 );
 
+create table if not exists public.customer_locations (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    customer_id uuid not null,
+    label text not null,
+    address text not null,
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
+    created_at timestamptz not null default now(),
+    foreign key (customer_id, vendor_id)
+        references public.customers(id, vendor_id) on delete cascade,
+    unique (id, customer_id, vendor_id)
+);
+
+create table if not exists public.customer_orders (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    customer_id uuid not null,
+    location_id uuid not null,
+    schedule_id uuid,
+    scheduled_for date not null,
+    location_label text not null,
+    location_address text not null,
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
+    status text not null default 'pending'
+        check (status in ('pending', 'accepted', 'completed', 'cancelled')),
+    created_at timestamptz not null default now(),
+    foreign key (customer_id, vendor_id)
+        references public.customers(id, vendor_id) on delete cascade,
+    foreign key (location_id, customer_id, vendor_id)
+        references public.customer_locations(id, customer_id, vendor_id),
+    unique (id, vendor_id),
+    unique (schedule_id, scheduled_for)
+);
+
+create table if not exists public.customer_order_items (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    order_id uuid not null,
+    product_id uuid not null,
+    quantity numeric(12,2) not null check (quantity > 0),
+    unit_price numeric(12,2) not null check (unit_price >= 0),
+    total_amount numeric(12,2) not null check (total_amount >= 0),
+    foreign key (order_id, vendor_id)
+        references public.customer_orders(id, vendor_id) on delete cascade,
+    foreign key (product_id, vendor_id)
+        references public.products(id, vendor_id)
+);
+
+create table if not exists public.customer_order_schedules (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    customer_id uuid not null,
+    location_id uuid not null,
+    starts_on date not null,
+    active boolean not null default true,
+    created_at timestamptz not null default now(),
+    foreign key (customer_id, vendor_id)
+        references public.customers(id, vendor_id) on delete cascade,
+    foreign key (location_id, customer_id, vendor_id)
+        references public.customer_locations(id, customer_id, vendor_id),
+    unique (id, vendor_id)
+);
+
+create table if not exists public.customer_order_schedule_items (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    schedule_id uuid not null,
+    product_id uuid not null,
+    quantity numeric(12,2) not null check (quantity > 0),
+    unit_price numeric(12,2) not null check (unit_price >= 0),
+    foreign key (schedule_id, vendor_id)
+        references public.customer_order_schedules(id, vendor_id) on delete cascade,
+    foreign key (product_id, vendor_id)
+        references public.products(id, vendor_id)
+);
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'customer_orders_schedule_id_fkey'
+          and conrelid = 'public.customer_orders'::regclass
+    ) then
+        alter table public.customer_orders
+            add constraint customer_orders_schedule_id_fkey
+            foreign key (schedule_id)
+            references public.customer_order_schedules(id)
+            on delete set null;
+    end if;
+end $$;
+
+create table if not exists public.vendor_razorpay_credentials (
+    vendor_id uuid primary key references public.vendors(id) on delete cascade,
+    key_id text not null,
+    encrypted_key_secret text not null,
+    encrypted_webhook_secret text not null,
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists public.razorpay_payment_intents (
+    id uuid primary key default gen_random_uuid(),
+    vendor_id uuid not null references public.vendors(id) on delete cascade,
+    customer_ids uuid[] not null,
+    sale_ids uuid[] not null,
+    amount_paise bigint not null check (amount_paise > 0),
+    razorpay_order_id text unique,
+    razorpay_payment_id text unique,
+    status text not null default 'created'
+        check (status in ('created', 'captured', 'failed')),
+    created_at timestamptz not null default now(),
+    captured_at timestamptz
+);
+
+alter table public.payments
+    add column if not exists provider_payment_id text;
+
+create unique index if not exists idx_payments_provider_payment_id
+on public.payments(provider_payment_id)
+where provider_payment_id is not null;
+
 alter table public.products
     add column if not exists cost_price numeric(12,2) not null default 0
     check (cost_price >= 0);
@@ -221,6 +351,13 @@ alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
 alter table public.payments enable row level security;
 alter table public.expenses enable row level security;
+alter table public.customer_locations enable row level security;
+alter table public.customer_orders enable row level security;
+alter table public.customer_order_items enable row level security;
+alter table public.customer_order_schedules enable row level security;
+alter table public.customer_order_schedule_items enable row level security;
+alter table public.vendor_razorpay_credentials enable row level security;
+alter table public.razorpay_payment_intents enable row level security;
 
 -- Business profile access
 drop policy if exists "vendor_profile_access" on public.vendors;
@@ -232,6 +369,20 @@ on public.vendors
 for select
 to authenticated
 using (public.has_business_access(id));
+
+drop policy if exists "customer_business_profile_read" on public.vendors;
+create policy "customer_business_profile_read"
+on public.vendors
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.vendor_id = vendors.id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
 
 create policy "business_profile_update"
 on public.vendors
@@ -285,7 +436,12 @@ begin
         'sales',
         'sale_items',
         'payments',
-        'expenses'
+        'expenses',
+        'customer_locations',
+        'customer_orders',
+        'customer_order_items',
+        'customer_order_schedules',
+        'customer_order_schedule_items'
     ]
     loop
         execute format(
@@ -314,6 +470,8 @@ revoke insert, update, delete on public.vendors from authenticated;
 grant select on public.vendors to authenticated;
 grant update (owner_name, business_name, phone, address, upi_id)
 on public.vendors to authenticated;
+grant update (bank_account_name, bank_account_number, bank_ifsc)
+on public.vendors to authenticated;
 
 grant select, insert, update, delete
 on public.products,
@@ -324,8 +482,16 @@ on public.products,
    public.sales,
    public.sale_items,
    public.payments,
-   public.expenses
+   public.expenses,
+   public.customer_locations,
+   public.customer_orders,
+   public.customer_order_items,
+   public.customer_order_schedules,
+   public.customer_order_schedule_items
 to authenticated;
+
+revoke all on public.vendor_razorpay_credentials,
+    public.razorpay_payment_intents from anon, authenticated;
 
 grant select, delete on public.business_members to authenticated;
 grant select, delete on public.business_invitations to authenticated;
@@ -448,6 +614,119 @@ using (
                       = (select public.auth_phone_digits())
               )
           )
+    )
+);
+
+drop policy if exists "customer_order_products_access" on public.products;
+create policy "customer_order_products_access"
+on public.products
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.vendor_id = products.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_product_prices_read" on public.customer_product_prices;
+create policy "customer_product_prices_read"
+on public.customer_product_prices
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.id = customer_product_prices.customer_id
+          and c.vendor_id = customer_product_prices.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_locations_access" on public.customer_locations;
+create policy "customer_locations_access"
+on public.customer_locations
+for all
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.id = customer_locations.customer_id
+          and c.vendor_id = customer_locations.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+)
+with check (
+    exists (
+        select 1
+        from public.customers c
+        where c.id = customer_locations.customer_id
+          and c.vendor_id = customer_locations.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_orders_read" on public.customer_orders;
+create policy "customer_orders_read"
+on public.customer_orders
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.id = customer_orders.customer_id
+          and c.vendor_id = customer_orders.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_order_items_read" on public.customer_order_items;
+create policy "customer_order_items_read"
+on public.customer_order_items
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customer_orders o
+        join public.customers c on c.id = o.customer_id
+        where o.id = customer_order_items.order_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_order_schedules_read" on public.customer_order_schedules;
+create policy "customer_order_schedules_read"
+on public.customer_order_schedules
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customers c
+        where c.id = customer_order_schedules.customer_id
+          and c.vendor_id = customer_order_schedules.vendor_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+drop policy if exists "customer_order_schedule_items_read" on public.customer_order_schedule_items;
+create policy "customer_order_schedule_items_read"
+on public.customer_order_schedule_items
+for select
+to authenticated
+using (
+    exists (
+        select 1
+        from public.customer_order_schedules s
+        join public.customers c on c.id = s.customer_id
+        where s.id = customer_order_schedule_items.schedule_id
+          and c.auth_user_id = (select auth.uid())
     )
 );
 
@@ -936,6 +1215,371 @@ begin
 end;
 $$;
 
+create or replace function public.place_customer_order(
+    p_vendor_id uuid,
+    p_location_id uuid,
+    p_scheduled_for date,
+    p_items jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_customer_id uuid;
+    v_order_id uuid;
+    item record;
+    product_row record;
+begin
+    select c.id into v_customer_id
+    from public.customers c
+    where c.vendor_id = p_vendor_id
+      and c.auth_user_id = auth.uid()
+    limit 1;
+    if auth.uid() is null or v_customer_id is null then
+        raise exception 'A linked customer account is required to place an order';
+    end if;
+    if p_scheduled_for < (now() at time zone 'Asia/Kolkata')::date + 1 then
+        raise exception 'Orders must be placed at least one day in advance';
+    end if;
+    if not exists (
+        select 1 from public.customer_locations l
+        where l.id = p_location_id
+          and l.vendor_id = p_vendor_id
+          and l.customer_id = v_customer_id
+    ) then
+        raise exception 'Choose one of your saved delivery locations';
+    end if;
+    if jsonb_typeof(p_items) is distinct from 'array'
+       or jsonb_array_length(p_items) = 0 then
+        raise exception 'At least one product is required';
+    end if;
+
+    insert into public.customer_orders (
+        vendor_id, customer_id, location_id, scheduled_for,
+        location_label, location_address, latitude, longitude
+    )
+    select p_vendor_id, v_customer_id, l.id, p_scheduled_for,
+           l.label, l.address, l.latitude, l.longitude
+    from public.customer_locations l
+    where l.id = p_location_id
+    returning id into v_order_id;
+
+    for item in
+        select
+            (payload.value ->> 'product_id')::uuid as product_id,
+            sum((payload.value ->> 'quantity')::numeric) as quantity
+        from jsonb_array_elements(p_items) as payload(value)
+        group by (payload.value ->> 'product_id')::uuid
+        order by (payload.value ->> 'product_id')::uuid
+    loop
+        if item.quantity <= 0 then
+            raise exception 'Order quantities must be positive';
+        end if;
+        select
+            p.is_active,
+            coalesce(customer_price.price, p.selling_price) as selling_price
+        into product_row
+        from public.products p
+        left join public.customer_product_prices customer_price
+            on customer_price.product_id = p.id
+           and customer_price.customer_id = v_customer_id
+           and customer_price.vendor_id = p_vendor_id
+        where p.id = item.product_id and p.vendor_id = p_vendor_id;
+        if not found or not product_row.is_active then
+            raise exception 'An order item is unavailable from this business';
+        end if;
+
+        insert into public.customer_order_items (
+            vendor_id, order_id, product_id, quantity, unit_price, total_amount
+        )
+        values (
+            p_vendor_id, v_order_id, item.product_id, item.quantity,
+            product_row.selling_price, item.quantity * product_row.selling_price
+        );
+    end loop;
+
+    return v_order_id;
+end;
+$$;
+
+create or replace function public.create_customer_order_schedule(
+    p_vendor_id uuid,
+    p_location_id uuid,
+    p_starts_on date,
+    p_items jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_customer_id uuid;
+    v_schedule_id uuid;
+    item record;
+    product_row record;
+begin
+    select c.id into v_customer_id
+    from public.customers c
+    where c.vendor_id = p_vendor_id
+      and c.auth_user_id = auth.uid()
+    limit 1;
+    if auth.uid() is null or v_customer_id is null then
+        raise exception 'A linked customer account is required to schedule orders';
+    end if;
+    if p_starts_on < (now() at time zone 'Asia/Kolkata')::date + 1 then
+        raise exception 'Daily orders must start at least one day in advance';
+    end if;
+    if not exists (
+        select 1 from public.customer_locations l
+        where l.id = p_location_id
+          and l.vendor_id = p_vendor_id
+          and l.customer_id = v_customer_id
+    ) then
+        raise exception 'Choose one of your saved delivery locations';
+    end if;
+    if jsonb_typeof(p_items) is distinct from 'array'
+       or jsonb_array_length(p_items) = 0 then
+        raise exception 'At least one product is required';
+    end if;
+
+    insert into public.customer_order_schedules (
+        vendor_id, customer_id, location_id, starts_on
+    )
+    values (p_vendor_id, v_customer_id, p_location_id, p_starts_on)
+    returning id into v_schedule_id;
+
+    for item in
+        select
+            (payload.value ->> 'product_id')::uuid as product_id,
+            sum((payload.value ->> 'quantity')::numeric) as quantity
+        from jsonb_array_elements(p_items) as payload(value)
+        group by (payload.value ->> 'product_id')::uuid
+        order by (payload.value ->> 'product_id')::uuid
+    loop
+        if item.quantity <= 0 then
+            raise exception 'Order quantities must be positive';
+        end if;
+        select
+            p.is_active,
+            coalesce(customer_price.price, p.selling_price) as selling_price
+        into product_row
+        from public.products p
+        left join public.customer_product_prices customer_price
+            on customer_price.product_id = p.id
+           and customer_price.customer_id = v_customer_id
+           and customer_price.vendor_id = p_vendor_id
+        where p.id = item.product_id and p.vendor_id = p_vendor_id;
+        if not found or not product_row.is_active then
+            raise exception 'An order item is unavailable from this business';
+        end if;
+
+        insert into public.customer_order_schedule_items (
+            vendor_id, schedule_id, product_id, quantity, unit_price
+        )
+        values (
+            p_vendor_id, v_schedule_id, item.product_id, item.quantity,
+            product_row.selling_price
+        );
+    end loop;
+
+    return v_schedule_id;
+end;
+$$;
+
+create or replace function public.cancel_customer_order_schedule(p_schedule_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    update public.customer_order_schedules s
+    set active = false
+    where s.id = p_schedule_id
+      and exists (
+          select 1 from public.customers c
+          where c.id = s.customer_id
+            and c.vendor_id = s.vendor_id
+            and c.auth_user_id = auth.uid()
+      );
+    if not found then
+        raise exception 'Active daily order schedule not found';
+    end if;
+
+    update public.customer_orders o
+    set status = 'cancelled'
+    where o.schedule_id = p_schedule_id
+      and o.scheduled_for > (now() at time zone 'Asia/Kolkata')::date
+      and o.status = 'pending';
+end;
+$$;
+
+create or replace function public.materialize_customer_orders(
+    p_vendor_id uuid,
+    p_order_date date
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    schedule_row record;
+    order_id uuid;
+    created_count integer := 0;
+begin
+    if auth.uid() is null
+       or p_order_date < (now() at time zone 'Asia/Kolkata')::date then
+        raise exception 'A valid future order date and signed-in account are required';
+    end if;
+
+    for schedule_row in
+        select s.id, s.vendor_id, s.customer_id, s.location_id
+        from public.customer_order_schedules s
+        where s.vendor_id = p_vendor_id
+          and s.active
+          and s.starts_on <= p_order_date
+          and (
+              public.has_business_access(s.vendor_id)
+              or exists (
+                  select 1 from public.customers c
+                  where c.id = s.customer_id
+                    and c.auth_user_id = auth.uid()
+              )
+          )
+    loop
+        insert into public.customer_orders (
+            vendor_id, customer_id, location_id, schedule_id, scheduled_for,
+            location_label, location_address, latitude, longitude
+        )
+        select s.vendor_id, s.customer_id, l.id, s.id, p_order_date,
+               l.label, l.address, l.latitude, l.longitude
+        from public.customer_order_schedules s
+        join public.customer_locations l
+          on l.id = s.location_id
+         and l.customer_id = s.customer_id
+         and l.vendor_id = s.vendor_id
+        where s.id = schedule_row.id
+        on conflict (schedule_id, scheduled_for) do nothing
+        returning id into order_id;
+
+        if order_id is not null then
+            insert into public.customer_order_items (
+                vendor_id, order_id, product_id, quantity, unit_price, total_amount
+            )
+            select schedule_row.vendor_id, order_id, item.product_id, item.quantity,
+                   item.unit_price, item.quantity * item.unit_price
+            from public.customer_order_schedule_items item
+            where item.schedule_id = schedule_row.id;
+            created_count := created_count + 1;
+            order_id := null;
+        end if;
+    end loop;
+
+    return created_count;
+end;
+$$;
+
+create or replace function public.record_verified_razorpay_payment(
+    p_intent_id uuid,
+    p_payment_id text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    intent_row public.razorpay_payment_intents%rowtype;
+    sale_row record;
+    total_due numeric(12,2) := 0;
+    first_payment boolean := true;
+begin
+    select * into intent_row
+    from public.razorpay_payment_intents
+    where id = p_intent_id
+    for update;
+    if not found then
+        raise exception 'Payment order was not found';
+    end if;
+    if intent_row.status = 'captured' then
+        if intent_row.razorpay_payment_id = p_payment_id then
+            return;
+        end if;
+        raise exception 'Payment order was already completed';
+    end if;
+    if intent_row.status <> 'created' or nullif(trim(p_payment_id), '') is null then
+        raise exception 'Payment order is not awaiting payment';
+    end if;
+
+    for sale_row in
+        select s.id, s.total_amount, s.paid_amount, s.payment_status
+        from public.sales s
+        where s.id = any(intent_row.sale_ids)
+          and s.vendor_id = intent_row.vendor_id
+          and s.customer_id = any(intent_row.customer_ids)
+        order by s.id
+        for update
+    loop
+        if sale_row.payment_status = 'paid' then
+            raise exception 'A selected bill has already been paid';
+        end if;
+        total_due := total_due + sale_row.total_amount - sale_row.paid_amount;
+    end loop;
+    if total_due <= 0 or round(total_due * 100) <> intent_row.amount_paise then
+        raise exception 'The bill balance changed before payment was confirmed';
+    end if;
+
+    for sale_row in
+        select s.id, s.total_amount, s.paid_amount
+        from public.sales s
+        where s.id = any(intent_row.sale_ids)
+          and s.vendor_id = intent_row.vendor_id
+          and s.customer_id = any(intent_row.customer_ids)
+        order by s.id
+        for update
+    loop
+        insert into public.payments (
+            vendor_id, sale_id, amount, payment_method, provider_payment_id, notes
+        )
+        values (
+            intent_row.vendor_id,
+            sale_row.id,
+            sale_row.total_amount - sale_row.paid_amount,
+            'razorpay_upi',
+            case when first_payment then p_payment_id else null end,
+            'Verified Razorpay payment'
+        );
+        first_payment := false;
+
+        update public.sales
+        set paid_amount = total_amount, payment_status = 'paid'
+        where id = sale_row.id;
+    end loop;
+
+    update public.razorpay_payment_intents
+    set status = 'captured',
+        razorpay_payment_id = p_payment_id,
+        captured_at = now()
+    where id = intent_row.id;
+end;
+$$;
+
+revoke all on function public.place_customer_order(uuid, uuid, date, jsonb) from public;
+revoke all on function public.create_customer_order_schedule(uuid, uuid, date, jsonb) from public;
+revoke all on function public.cancel_customer_order_schedule(uuid) from public;
+revoke all on function public.materialize_customer_orders(uuid, date) from public;
+revoke all on function public.record_verified_razorpay_payment(uuid, text) from public;
+
+grant execute on function public.place_customer_order(uuid, uuid, date, jsonb) to authenticated;
+grant execute on function public.create_customer_order_schedule(uuid, uuid, date, jsonb) to authenticated;
+grant execute on function public.cancel_customer_order_schedule(uuid) to authenticated;
+grant execute on function public.materialize_customer_orders(uuid, date) to authenticated;
+grant execute on function public.record_verified_razorpay_payment(uuid, text) to service_role;
+
 revoke all on function public.claim_customer_records() from public;
 revoke all on function public.sync_verified_phone() from public;
 revoke all on function public.auth_phone_digits() from public;
@@ -989,6 +1633,19 @@ on public.customer_product_prices(vendor_id, customer_id, product_id);
 
 create index if not exists idx_sales_vendor_date
 on public.sales(vendor_id, sale_date);
+
+create index if not exists idx_customer_orders_vendor_date
+on public.customer_orders(vendor_id, scheduled_for, status);
+
+create index if not exists idx_customer_orders_customer_date
+on public.customer_orders(customer_id, scheduled_for);
+
+create index if not exists idx_customer_order_schedules_vendor_active
+on public.customer_order_schedules(vendor_id, starts_on)
+where active;
+
+create index if not exists idx_customer_locations_customer
+on public.customer_locations(customer_id, vendor_id);
 
 create index if not exists idx_purchases_vendor_date
 on public.purchases(vendor_id, purchase_date);

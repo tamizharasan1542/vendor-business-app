@@ -629,7 +629,7 @@ th {
 
     .sidebar nav {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(6, minmax(0, 1fr));
         min-height: 56px;
         gap: 4px;
     }
@@ -657,8 +657,13 @@ th {
     .sidebar nav button[data-section="customers"] { grid-column: 2; }
     .sidebar nav button[data-section="overview"] { grid-column: 3; }
     .sidebar nav button[data-section="purchases"] { grid-column: 4; }
-    .sidebar nav button[data-section="sales"] { grid-column: 5; }
+    .sidebar nav button[data-section="orders"] { grid-column: 5; }
+    .sidebar nav button[data-section="sales"] { grid-column: 6; }
     .sidebar nav button[data-section="expenses"] { display: none; }
+
+    .layout[data-role="customer"] .sidebar nav {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 
     .sidebar nav button[data-section="overview"] {
         width: 100%;
@@ -792,6 +797,16 @@ th {
         width: 100%;
     }
 
+    .role-switcher {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-self: start;
+    }
+
+    .role-switcher ~ .business-switcher {
+        grid-row: 3;
+    }
+
     .business-switcher select {
         flex: 1;
         min-width: 0;
@@ -880,6 +895,33 @@ th {
     align-items: center;
     gap: 10px;
     min-width: 0;
+}
+
+.role-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+}
+
+.role-switcher button {
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.role-switcher button.selected {
+    background: var(--accent-soft);
+    color: var(--accent);
 }
 
 .topbar-mobile-brand {
@@ -992,6 +1034,66 @@ th {
     min-width: 0;
 }
 
+.form-grid-full {
+    grid-column: 1 / -1;
+}
+
+.customer-autocomplete {
+    position: relative;
+    margin-top: 7px;
+}
+
+.customer-autocomplete input {
+    margin-top: 0;
+}
+
+.customer-suggestions {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 4px);
+    left: 0;
+    display: grid;
+    width: 100%;
+    max-height: 260px;
+    overflow: auto;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: 0 12px 30px rgb(30 20 40 / 16%);
+}
+
+.customer-suggestions[hidden] {
+    display: none;
+}
+
+.customer-suggestion {
+    display: grid;
+    width: 100%;
+    gap: 3px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+}
+
+.customer-suggestion:hover,
+.customer-suggestion.active {
+    background: var(--accent-soft);
+}
+
+.customer-suggestion small,
+.customer-suggestions-empty {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.customer-suggestions-empty {
+    padding: 12px;
+}
+
 .form-grid label,
 .settings-form label,
 .period-filter {
@@ -1071,6 +1173,114 @@ th {
 .transaction-lines {
     display: grid;
     gap: 10px;
+}
+
+.customer-order-lines,
+.customer-order-list {
+    display: grid;
+    gap: 12px;
+}
+
+.customer-order-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(80px, 120px) auto;
+    align-items: end;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+.customer-order-line > label {
+    min-width: 0;
+}
+
+.customer-order-line input,
+.customer-order-line select {
+    margin-top: 7px;
+}
+
+.order-repeat-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 24px;
+}
+
+.form-grid .order-repeat-option input {
+    width: 18px;
+    min-width: 18px;
+    height: 18px;
+    margin: 0;
+}
+
+.customer-order-card {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+}
+
+.customer-order-card ul,
+.vendor-order-card ul {
+    display: grid;
+    gap: 6px;
+    margin: 12px 0;
+    padding-left: 20px;
+}
+
+.customer-order-footer,
+.order-action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.customer-order-footer a {
+    width: auto;
+    margin: 0;
+}
+
+.order-status {
+    flex: 0 0 auto;
+    padding: 5px 9px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: capitalize;
+}
+
+.order-status.completed,
+.order-status.accepted,
+.order-status.active {
+    color: var(--accent);
+}
+
+.order-status.cancelled {
+    color: var(--danger-text);
+}
+
+.vendor-order-card .order-action-row {
+    margin-top: 12px;
+}
+
+.order-action-row button {
+    width: auto;
+    min-height: 40px;
+    margin: 0;
+}
+
+.daily-orders-heading > label {
+    min-width: min(100%, 190px);
+}
+
+.daily-orders-heading input {
+    margin-top: 7px;
 }
 
 .transaction-line {
@@ -1479,6 +1689,45 @@ th {
     margin-bottom: 12px;
 }
 
+.pay-all-panel {
+    margin: 16px 0;
+}
+
+.pay-all-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.pay-all-row:last-child {
+    border-bottom: 0;
+}
+
+.pay-all-row > span {
+    display: grid;
+    gap: 4px;
+}
+
+.pay-all-row small {
+    color: var(--muted);
+}
+
+.pay-all-row button,
+.razorpay-pay-button {
+    width: auto;
+    min-height: 42px;
+}
+
+.upi-fallback {
+    display: inline-flex;
+    width: auto;
+    margin: 8px 0 0;
+}
+
 .vendor-contact {
     display: inline-flex;
     min-height: 40px;
@@ -1491,6 +1740,50 @@ th {
 
 .vendor-contact:hover {
     text-decoration: underline;
+}
+
+.vendor-contact-details,
+.vendor-bank-details {
+    display: grid;
+    justify-items: start;
+    gap: 5px;
+    color: var(--muted);
+}
+
+.vendor-bank-details {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--page);
+}
+
+.vendor-bank-details code,
+.vendor-contact-details code {
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-size: 13px;
+}
+
+.customer-business-payment-list {
+    display: grid;
+    gap: 14px;
+}
+
+.customer-business-payment-list article {
+    display: grid;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.customer-business-payment-list article:last-child {
+    border-bottom: 0;
+}
+
+.saved-location-card .customer-order-footer {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 8px 16px;
 }
 
 .business-list li {
@@ -1549,6 +1842,25 @@ th {
 
 .settings-form h3 {
     margin-bottom: 14px;
+}
+
+.razorpay-webhook-details {
+    margin: 14px 0;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--page);
+}
+
+.razorpay-webhook-details p {
+    margin: 6px 0;
+}
+
+.razorpay-webhook-details code {
+    display: block;
+    overflow-wrap: anywhere;
+    color: var(--accent);
+    font-size: 12px;
 }
 
 .error-text {
@@ -2535,6 +2847,16 @@ th {
         width: 100%;
     }
 
+    .role-switcher {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-self: start;
+    }
+
+    .role-switcher ~ .business-switcher {
+        grid-row: 3;
+    }
+
     .business-switcher select {
         flex: 1;
         min-width: 0;
@@ -2545,5 +2867,26 @@ th {
         grid-column: 2;
         grid-row: 1;
         justify-self: end;
+    }
+
+    .customer-order-line {
+        grid-template-columns: minmax(0, 1fr) 82px;
+    }
+
+    .customer-order-line .remove-line {
+        grid-column: 1 / -1;
+        justify-self: start;
+    }
+
+    .order-repeat-option {
+        padding-top: 0;
+    }
+
+    .pay-all-row button {
+        width: 100%;
+    }
+
+    .daily-orders-heading {
+        align-items: stretch;
     }
 }
