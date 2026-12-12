@@ -31,7 +31,7 @@ let selectedProfilePage = 'home';
 let pendingPhone = '';
 let pendingPhoneChange = '';
 let pendingAccountType = 'business';
-let accountType = 'business';
+let accountType = 'customer';
 let dashboardPeriod = 'month';
 let dashboardDay = '';
 let dashboardMonth = '';
@@ -426,8 +426,12 @@ function renderAuth(message = '') {
         <div class="auth-wrapper">
             <div class="auth-card">
                 ${brandLockup()}
-                <h1>Run your business with clarity.</h1>
-                <p class="muted">Stock, sales, customers and expenses in one mobile-friendly workspace.</p>
+                <div class="tabs audience-tabs" role="group" aria-label="Account type">
+                    <button id="audienceCustomer" type="button" class="tab">I'm a customer</button>
+                    <button id="audienceVendor" type="button" class="tab">I'm a vendor</button>
+                </div>
+                <h1 id="authHeading"></h1>
+                <p id="authSubheading" class="muted"></p>
 
                 <div class="tabs">
                     <button id="loginTab" class="tab active">Login</button>
@@ -435,14 +439,7 @@ function renderAuth(message = '') {
                 </div>
 
                 <form id="phoneForm">
-                    <div id="accountTypeField" hidden>
-                        <label for="accountType">I am a</label>
-                        <select id="accountType">
-                            <option value="business">Vendor (business owner)</option>
-                            <option value="customer">Customer</option>
-                        </select>
-                        <p class="form-hint">This cannot be changed later. A number is either a vendor or a customer, never both.</p>
-                    </div>
+                    <p id="accountTypeField" class="form-hint" hidden></p>
                     <label>Mobile number</label>
                     <input
                         id="phone"
@@ -485,12 +482,35 @@ function renderAuth(message = '') {
     const signupTab = document.getElementById('signupTab');
     const phoneForm = document.getElementById('phoneForm');
     const otpForm = document.getElementById('otpForm');
-    const accountTypeSelect = document.getElementById('accountType');
-
-    accountTypeSelect.value = accountType;
-    accountTypeSelect.addEventListener('change', () => {
-        accountType = accountTypeSelect.value;
+    const copy = {
+        customer: {
+            heading: 'Fresh orders, delivered tomorrow.',
+            sub: 'Pick your local vendor, add products to your cart and order in a few taps. Pay your bills in one place.',
+            note: 'You are creating a customer account. A number is either a customer or a vendor, never both.'
+        },
+        business: {
+            heading: 'Run your business with clarity.',
+            sub: 'Stock, sales, customers and expenses in one mobile-friendly workspace.',
+            note: 'You are creating a vendor account. A number is either a vendor or a customer, never both.'
+        }
+    };
+    const applyAudience = () => {
+        const text = copy[accountType] || copy.customer;
+        document.getElementById('authHeading').textContent = text.heading;
+        document.getElementById('authSubheading').textContent = text.sub;
+        document.getElementById('accountTypeField').textContent = text.note;
+        document.getElementById('audienceCustomer').classList.toggle('active', accountType === 'customer');
+        document.getElementById('audienceVendor').classList.toggle('active', accountType === 'business');
+    };
+    document.getElementById('audienceCustomer').addEventListener('click', () => {
+        accountType = 'customer';
+        applyAudience();
     });
+    document.getElementById('audienceVendor').addEventListener('click', () => {
+        accountType = 'business';
+        applyAudience();
+    });
+    applyAudience();
 
     const accountTypeField = document.getElementById('accountTypeField');
 
@@ -519,7 +539,7 @@ function renderAuth(message = '') {
         }
 
         pendingPhone = phone;
-        pendingAccountType = authMode === 'signup' ? accountTypeSelect.value : '';
+        pendingAccountType = authMode === 'signup' ? accountType : '';
 
         const button = phoneForm.querySelector('button[type="submit"]');
         button.disabled = true;
@@ -682,7 +702,7 @@ async function loadApplication(
         ? 'business'
         : currentCustomerRecords.length
             ? 'customer'
-            : savedType || (continueAs === 'customer' ? 'customer' : 'business');
+            : savedType || 'customer';
 
     if (role === 'customer') {
         currentRole = 'customer';
