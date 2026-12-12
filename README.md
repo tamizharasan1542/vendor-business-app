@@ -1,6 +1,6 @@
 # Vendora
 
-Your Business. Simplified.
+Shop local. Sell smart.
 
 A mobile-friendly vendor and customer portal built with Vite and Supabase.
 

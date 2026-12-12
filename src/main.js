@@ -142,7 +142,7 @@ function orderStatusMarkup(status) {
 }
 
 function brandLockup() {
-    return '<div class="brand"><img src="/icon.svg" alt=""><span class="brand-copy"><strong>Vendora</strong><small>Your Business. Simplified.</small></span></div>';
+    return '<div class="brand"><img src="/icon.svg" alt=""><span class="brand-copy"><strong>Vendora</strong><small>Shop local. Sell smart.</small></span></div>';
 }
 
 function dateFieldMarkup(id, label, value = localDateString(new Date()), min = '', max = '') {
@@ -861,7 +861,7 @@ function renderLayout(content) {
                     </div>
                     <div class="topbar-heading">
                         <h2>${escapeHtml(heading)}</h2>
-                        <p class="muted">${currentRole === 'customer' ? 'Shop from your businesses' : 'Your Business. Simplified.'}</p>
+                        <p class="muted">${currentRole === 'customer' ? 'Shop from your businesses' : 'Shop local. Sell smart.'}</p>
                     </div>
                     <div class="topbar-actions">
                         ${businessSwitcher}
@@ -4234,7 +4234,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 </section>
             `).join('')}
             <button id="profileLogout" class="profile-logout" type="button">${iconSvg('logout')}Log out</button>
-            <p class="profile-footer">Vendora · Your Business. Simplified.</p>
+            <p class="profile-footer">Vendora · Shop local. Sell smart.</p>
         </div>`
         : page === 'businesses'
             ? `${businessChoices}${businessManagement}`
