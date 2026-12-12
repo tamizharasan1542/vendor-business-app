@@ -7,7 +7,7 @@
 //   RENFLAIR_API_KEY      your Renflair API key
 //   SMS_PHONE_FORMAT      optional: "national" (default, 10-digit Indian number)
 //                         or "international" (digits with country code, e.g. 919876543210)
-import { Webhook } from 'https://esm.sh/standardwebhooks@1.0.0';
+import { Webhook } from 'npm:standardwebhooks@1.0.0';
 
 function fail(status: number, message: string) {
     return new Response(
