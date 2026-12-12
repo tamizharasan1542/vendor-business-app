@@ -1141,17 +1141,42 @@ async function renderDashboard() {
                     </select>
                 </label>
                 ${dashboardPeriod === 'day' ? `<label class="period-filter">Date
-                    <input id="dashboardDay" type="date" value="${escapeHtml(range.start)}" max="${escapeHtml(localDateString(new Date()))}">
+                    <span class="date-input-wrap">
+                        <input id="dashboardDay" type="date" value="${escapeHtml(range.start)}" max="${escapeHtml(localDateString(new Date()))}">
+                        <span class="date-input-icon">${iconSvg('calendar')}</span>
+                    </span>
                 </label>` : ''}
-                ${dashboardPeriod === 'month' ? `<label class="period-filter">Month
-                    <input id="dashboardMonth" type="month" value="${escapeHtml(range.start.slice(0, 7))}" max="${escapeHtml(localDateString(new Date()).slice(0, 7))}">
-                </label>` : ''}
+                ${dashboardPeriod === 'month' ? `<div class="period-filter month-picker" role="group" aria-label="Month">
+                    <span>Month</span>
+                    <div class="month-picker-selects">
+                        <select id="dashboardMonthName" aria-label="Month name">
+                            ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+                                .map((name, index) => `<option value="${String(index + 1).padStart(2, '0')}" ${Number(range.start.slice(5, 7)) === index + 1 ? 'selected' : ''}>${name}</option>`).join('')}
+                        </select>
+                        <select id="dashboardMonthYear" aria-label="Year">
+                            ${(() => {
+                                const currentYear = new Date().getFullYear();
+                                const selectedYear = Number(range.start.slice(0, 4));
+                                const years = new Set([selectedYear]);
+                                for (let year = currentYear; year >= currentYear - 4; year -= 1) years.add(year);
+                                return [...years].sort((first, second) => second - first)
+                                    .map(year => `<option value="${year}" ${year === selectedYear ? 'selected' : ''}>${year}</option>`).join('');
+                            })()}
+                        </select>
+                    </div>
+                </div>` : ''}
                 ${dashboardPeriod === 'custom' ? `
                     <label class="period-filter">From
-                        <input id="dashboardCustomStart" type="date" value="${escapeHtml(range.start)}">
+                        <span class="date-input-wrap">
+                            <input id="dashboardCustomStart" type="date" value="${escapeHtml(range.start)}">
+                            <span class="date-input-icon">${iconSvg('calendar')}</span>
+                        </span>
                     </label>
                     <label class="period-filter">To
-                        <input id="dashboardCustomEnd" type="date" value="${escapeHtml(range.end)}">
+                        <span class="date-input-wrap">
+                            <input id="dashboardCustomEnd" type="date" value="${escapeHtml(range.end)}">
+                            <span class="date-input-icon">${iconSvg('calendar')}</span>
+                        </span>
                     </label>
                 ` : ''}
             </div>
@@ -1260,11 +1285,12 @@ async function renderDashboard() {
         dashboardDay = event.target.value;
         renderDashboard();
     });
-    document.getElementById('dashboardMonth')?.addEventListener('change', event => {
-        if (!event.target.value) return;
-        dashboardMonth = event.target.value;
+    const applyMonth = () => {
+        dashboardMonth = `${document.getElementById('dashboardMonthYear').value}-${document.getElementById('dashboardMonthName').value}`;
         renderDashboard();
-    });
+    };
+    document.getElementById('dashboardMonthName')?.addEventListener('change', applyMonth);
+    document.getElementById('dashboardMonthYear')?.addEventListener('change', applyMonth);
     const applyCustomRange = () => {
         const start = document.getElementById('dashboardCustomStart').value;
         const end = document.getElementById('dashboardCustomEnd').value;

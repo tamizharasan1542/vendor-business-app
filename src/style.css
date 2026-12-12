@@ -4109,3 +4109,45 @@ body.sheet-open {
 .vendor-product-info {
     padding-right: 38px;
 }
+
+/* Dashboard period controls: stay inside the page on phones */
+.period-controls {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.period-controls .period-filter {
+    min-width: 0;
+}
+
+.period-controls .period-filter input,
+.period-controls .period-filter select {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.period-controls .date-input-wrap input[type="date"] {
+    padding-right: 44px;
+}
+
+.month-picker-selects {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+}
+
+@media (max-width: 700px) {
+    .period-controls {
+        display: grid;
+        grid-template-columns: 1fr;
+        width: 100%;
+        gap: 12px;
+    }
+
+    .period-controls .period-filter {
+        grid-template-columns: 1fr;
+        gap: 6px;
+        width: 100%;
+    }
+}
