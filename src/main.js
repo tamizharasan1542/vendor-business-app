@@ -105,6 +105,7 @@ const iconPaths = {
     menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     cart: '<path d="M3 3h2l2.4 12.4a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 8H6"/><circle cx="10" cy="21" r="1"/><circle cx="18" cy="21" r="1"/>',
     vendors: '<path d="M3 10h18"/><path d="M5 10v10h14V10"/><path d="m3 10 2-6h14l2 6"/><path d="M9 20v-5h6v5"/>',
+    edit: '<path d="M21.2 6.8a2.8 2.8 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5Z"/><path d="m15 5 4 4"/>',
     camera: '<path d="M4 8h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/>',
     orderPending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     orderAccepted: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
@@ -1591,7 +1592,7 @@ async function renderProducts() {
                             <span>Stock: ${Number(product.current_stock).toLocaleString('en-IN')}</span>
                         </div>
                     </div>
-                    ${showForm ? `<button class="text-button" type="button" data-edit-product="${product.id}">Edit</button>` : ''}
+                    ${showForm ? `<button class="product-edit-button" type="button" data-edit-product="${product.id}" aria-label="Edit ${escapeHtml(product.name)}" title="Edit">${iconSvg('edit')}</button>` : ''}
                 </article>
             `).join('')}</div>` : '<p class="muted">No products added yet.</p>'}
         </div>

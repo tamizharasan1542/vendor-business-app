@@ -3858,7 +3858,7 @@ body.sheet-open {
 
 .vendor-product-card {
     display: grid;
-    grid-template-columns: 72px minmax(0, 1fr) auto;
+    grid-template-columns: 72px minmax(0, 1fr);
     align-items: center;
     gap: 14px;
     padding: 10px;
@@ -3920,10 +3920,6 @@ body.sheet-open {
         height: 56px;
     }
 
-    .vendor-product-card > .text-button {
-        grid-column: 1 / -1;
-        justify-self: start;
-    }
 }
 
 .sheet .order-repeat-option {
@@ -4081,11 +4077,35 @@ body.sheet-open {
     flex-wrap: wrap;
 }
 
-@media (max-width: 520px) {
-    .vendor-product-card > .text-button {
-        min-height: 38px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--surface);
-    }
+.vendor-product-card {
+    position: relative;
+}
+
+.product-edit-button {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--accent);
+    cursor: pointer;
+}
+
+.product-edit-button:hover {
+    background: var(--accent-soft);
+}
+
+.product-edit-button svg {
+    width: 18px;
+    height: 18px;
+}
+
+.vendor-product-info {
+    padding-right: 38px;
 }
