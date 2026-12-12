@@ -179,6 +179,9 @@ function readableError(error) {
         && /column|schema cache/i.test(message)) {
         return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor (it adds product photos and descriptions), then refresh the app.`;
     }
+    if (/could not find the function/i.test(message)) {
+        return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor, then refresh the app.`;
+    }
     if (/could not find the table .*schema cache/i.test(message)) {
         return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor, then refresh the API schema cache with NOTIFY pgrst, 'reload schema'. Confirm VITE_SUPABASE_URL points to the same Supabase project.`;
     }
@@ -227,7 +230,7 @@ function playTing() {
 }
 
 // Customised pop-up. Resolves with the id of the button the user chose.
-function showPopup({ title, message = '', type = 'success', actions = null, autoClose = 0, sound = null }) {
+function showPopup({ title, message = '', type = 'success', actions = null, autoClose = 0, sound = null, art = '' }) {
     return new Promise(resolve => {
         const buttons = actions || [{ id: 'ok', label: 'OK', variant: 'primary' }];
         const icons = { success: 'orderDelivered', error: 'orderCancelled', warning: 'notifications', info: 'notifications' };
@@ -235,7 +238,9 @@ function showPopup({ title, message = '', type = 'success', actions = null, auto
         backdrop.className = 'popup-backdrop';
         backdrop.innerHTML = `
             <div class="popup popup-${escapeHtml(type)}" role="alertdialog" aria-modal="true" aria-labelledby="popupTitle" aria-describedby="popupMessage">
-                <span class="popup-icon">${iconSvg(icons[type] || 'notifications')}</span>
+                ${art
+                    ? `<span class="popup-art" aria-hidden="true">${art}</span>`
+                    : `<span class="popup-icon">${iconSvg(icons[type] || 'notifications')}</span>`}
                 <h3 id="popupTitle">${escapeHtml(title)}</h3>
                 <p id="popupMessage">${escapeHtml(message)}</p>
                 <div class="popup-actions">
@@ -264,6 +269,22 @@ function showPopup({ title, message = '', type = 'success', actions = null, auto
     });
 }
 
+let lastPaymentPopupAt = 0;
+
+// Shown once per payment, whether the Razorpay confirmation or the realtime
+// notification arrives first.
+function showPaymentSuccessPopup(title, message) {
+    if (Date.now() - lastPaymentPopupAt < 15000) return;
+    lastPaymentPopupAt = Date.now();
+    showPopup({
+        type: 'success',
+        art: '🤝',
+        title,
+        message,
+        autoClose: 7000
+    });
+}
+
 function subscribeToNotifications() {
     if (notificationChannel) supabase.removeChannel(notificationChannel);
     if (!currentUser) return;
@@ -276,7 +297,12 @@ function subscribeToNotifications() {
             filter: `recipient_user_id=eq.${currentUser.id}`
         }, payload => {
             unreadNotificationCount += 1;
-            if (payload?.new?.title) {
+            if (['bill_paid', 'customer_bill_paid'].includes(payload?.new?.type)) {
+                showPaymentSuccessPopup(
+                    payload.new.type === 'bill_paid' ? 'Payment made successfully!' : 'Payment received!',
+                    payload.new.body || ''
+                );
+            } else if (payload?.new?.title) {
                 showPopup({
                     type: 'info',
                     title: payload.new.title,
@@ -903,7 +929,7 @@ function renderLayout(content) {
     document.querySelectorAll('[data-section]').forEach(button => {
         button.classList.toggle(
             'selected',
-            button.dataset.section === selectedSection
+            button.dataset.section === (selectedSection === 'profit' ? 'overview' : selectedSection)
         );
 
         button.addEventListener('click', () => {
@@ -1015,6 +1041,10 @@ async function renderDashboard() {
     }
     if (selectedSection === 'expenses') {
         await renderExpenses();
+        return;
+    }
+    if (selectedSection === 'profit' && currentBusinessRole !== 'operations') {
+        await renderProfitBreakdown();
         return;
     }
 
@@ -1173,7 +1203,7 @@ async function renderDashboard() {
                 <div class="stat-label">${iconSvg('expenses')}<span>Business expenses</span></div>
                 <strong>${formatMoney(expenses)}</strong>
             </button>
-            <button type="button" class="stat-card dashboard-stat-card" data-dashboard-target="sales" aria-label="Open sales">
+            <button type="button" class="stat-card dashboard-stat-card" data-dashboard-target="profit" aria-label="See the profit of each order and the expenses">
                 <div class="stat-label">${iconSvg('profit')}<span>Net profit after expenses</span></div>
                 <strong>${formatMoney(netProfit)}</strong>
             </button>
@@ -1257,6 +1287,117 @@ async function renderDashboard() {
             };
             renderDashboard();
         });
+    });
+}
+
+async function renderProfitBreakdown() {
+    const range = dashboardDrilldown?.section === 'profit' && dashboardDrilldown.start
+        ? { start: dashboardDrilldown.start, end: dashboardDrilldown.end }
+        : dateRange(dashboardPeriod);
+    const [salesResult, expensesResult] = await Promise.all([
+        supabase.from('sales')
+            .select('id, sale_date, total_amount, paid_amount, payment_status, customers(name), sale_items(quantity, unit_price, total_amount, products(name, unit))')
+            .eq('vendor_id', currentVendor.id)
+            .gte('sale_date', range.start).lte('sale_date', range.end)
+            .order('sale_date', { ascending: false })
+            .order('created_at', { ascending: false }),
+        supabase.from('expenses')
+            .select('id, category, description, amount, expense_date')
+            .eq('vendor_id', currentVendor.id)
+            .gte('expense_date', range.start).lte('expense_date', range.end)
+            .order('expense_date', { ascending: false })
+    ]);
+    const failedResult = [salesResult, expensesResult].find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
+        return;
+    }
+    const sales = salesResult.data || [];
+    const expenses = expensesResult.data || [];
+
+    const profitBySale = new Map();
+    for (let index = 0; index < sales.length; index += 100) {
+        const { data, error } = await supabase.rpc('get_sale_profits', {
+            p_vendor_id: currentVendor.id,
+            p_sale_ids: sales.slice(index, index + 100).map(sale => sale.id)
+        });
+        if (error) {
+            renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+            return;
+        }
+        (data || []).forEach(row => profitBySale.set(row.order_sale_id, Number(row.profit)));
+    }
+
+    const productProfit = sales.reduce((total, sale) => total + (profitBySale.get(sale.id) || 0), 0);
+    const expenseTotal = expenses.reduce((total, expense) => total + Number(expense.amount), 0);
+    const netProfit = productProfit - expenseTotal;
+    const tone = value => value < 0 ? 'negative' : 'positive';
+
+    renderLayout(`
+        <div class="section-heading">
+            <div>
+                <h1>Net profit</h1>
+                <p class="muted">${escapeHtml(range.start)} to ${escapeHtml(range.end)}</p>
+            </div>
+            <button id="backToDashboard" class="secondary-button" type="button">Back to dashboard</button>
+        </div>
+
+        <div class="stats dashboard-stats">
+            <div class="stat-card">
+                <div class="stat-label">${iconSvg('profit')}<span>Profit from orders</span></div>
+                <strong class="profit-${tone(productProfit)}">${formatMoney(productProfit)}</strong>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">${iconSvg('expenses')}<span>Expenses</span></div>
+                <strong>− ${formatMoney(expenseTotal)}</strong>
+            </div>
+            <div class="stat-card net-profit-card">
+                <div class="stat-label">${iconSvg('profit')}<span>Net profit</span></div>
+                <strong class="profit-${tone(netProfit)}">${formatMoney(netProfit)}</strong>
+            </div>
+        </div>
+
+        <section class="panel">
+            <h3>Profit by order (${sales.length})</h3>
+            <p class="muted">Selling price minus the purchase cost recorded when the order was billed.</p>
+            ${sales.length ? `<div class="profit-card-list">${sales.map(sale => {
+                const profit = profitBySale.get(sale.id) || 0;
+                const cost = Number(sale.total_amount) - profit;
+                const status = salePaymentStatus(sale);
+                return `<article class="profit-card">
+                    <div class="sale-card-heading">
+                        <div><strong>${escapeHtml(sale.customers?.name || 'Customer')}</strong><span>${escapeHtml(sale.sale_date)}</span></div>
+                        <span class="payment-badge ${status.className}">${iconSvg(status.icon, 'payment-badge-icon')}<span>${status.label}</span></span>
+                    </div>
+                    <ul>${(sale.sale_items || []).map(item => `
+                        <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity).toLocaleString('en-IN')} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
+                    `).join('')}</ul>
+                    <div class="profit-figures">
+                        <span>Sold<strong>${formatMoney(sale.total_amount)}</strong></span>
+                        <span>Cost<strong>${formatMoney(cost)}</strong></span>
+                        <span>Profit<strong class="profit-${tone(profit)}">${formatMoney(profit)}</strong></span>
+                    </div>
+                </article>`;
+            }).join('')}</div>` : '<p class="muted">No orders in this period.</p>'}
+        </section>
+
+        <section class="panel">
+            <h3>Expenses (${expenses.length})</h3>
+            ${expenses.length ? `<div class="profit-card-list">${expenses.map(expense => `
+                <article class="profit-card expense-card">
+                    <div class="sale-card-heading">
+                        <div><strong>${escapeHtml(expense.category || 'Expense')}</strong><span>${escapeHtml(expense.expense_date)}${expense.description ? ` · ${escapeHtml(expense.description)}` : ''}</span></div>
+                        <strong class="profit-negative">− ${formatMoney(expense.amount)}</strong>
+                    </div>
+                </article>
+            `).join('')}</div>` : '<p class="muted">No expenses in this period.</p>'}
+        </section>
+    `);
+
+    document.getElementById('backToDashboard').addEventListener('click', () => {
+        selectedSection = 'overview';
+        dashboardDrilldown = null;
+        renderDashboard();
     });
 }
 
@@ -2338,12 +2479,12 @@ async function startRazorpayPayment(vendorId, saleIds, button) {
                     return;
                 }
                 await renderDashboard();
-                showPopup({
-                    type: 'success',
-                    title: 'Payment successful!',
-                    message: saleIds.length === 1 ? 'Your bill is marked as paid.' : `All ${saleIds.length} pending bills are marked as paid.`,
-                    autoClose: 6000
-                });
+                showPaymentSuccessPopup(
+                    'Payment made successfully!',
+                    saleIds.length === 1
+                        ? 'Thank you! Your bill is marked as paid.'
+                        : `Thank you! All ${saleIds.length} pending bills are marked as paid.`
+                );
             }
         });
         checkout.on('payment.failed', response => {
@@ -4336,6 +4477,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                                     </section>`
                                     : '';
     content.innerHTML = `
+        ${page === 'home' ? '<button class="profile-back profile-home-back" id="profileHomeBack" type="button" aria-label="Back to home">‹ <span>Home</span></button>' : ''}
         <div class="profile-page-heading ${page === 'home' ? '' : 'profile-subpage-heading'}">
             ${page === 'home'
                 ? `<span class="profile-hero-icon">${iconSvg('account')}</span>
@@ -4353,6 +4495,12 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
 
     content.querySelectorAll('[data-profile-page]').forEach(button => {
         button.addEventListener('click', () => renderProfile('', 'success', button.dataset.profilePage));
+    });
+    document.getElementById('profileHomeBack')?.addEventListener('click', () => {
+        selectedSection = currentRole === 'customer' ? 'vendors' : 'overview';
+        selectedProfilePage = 'home';
+        dashboardDrilldown = null;
+        renderDashboard();
     });
     const profileBack = document.getElementById('profileBack');
     if (profileBack) {

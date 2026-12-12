@@ -2662,4 +2662,31 @@ exception when others then
     raise notice 'Product image storage setup skipped: %', sqlerrm;
 end $$;
 
+-- Profit per order, for the net profit breakdown on the dashboard.
+create or replace function public.get_sale_profits(
+    p_vendor_id uuid,
+    p_sale_ids uuid[]
+)
+returns table (order_sale_id uuid, profit numeric)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if auth.uid() is null or not public.has_business_management_access(p_vendor_id) then
+        raise exception 'Only a business owner or manager can view profit reports';
+    end if;
+
+    return query
+    select si.sale_id,
+           coalesce(sum(si.total_amount - coalesce(si.unit_cost, 0) * si.quantity), 0)
+    from public.sale_items si
+    where si.vendor_id = p_vendor_id
+      and si.sale_id = any(coalesce(p_sale_ids, array[]::uuid[]))
+    group by si.sale_id;
+end;
+$$;
+revoke all on function public.get_sale_profits(uuid, uuid[]) from public;
+grant execute on function public.get_sale_profits(uuid, uuid[]) to authenticated;
+
 notify pgrst, 'reload schema';

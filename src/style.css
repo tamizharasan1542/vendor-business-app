@@ -3942,3 +3942,150 @@ body.sheet-open {
     margin: 0;
     accent-color: var(--accent);
 }
+
+/* Net profit breakdown */
+.profit-card-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.profit-card {
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+}
+
+.profit-card ul {
+    margin: 8px 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.profit-figures {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+}
+
+.profit-figures span {
+    display: grid;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.profit-figures strong {
+    color: var(--text);
+    font-size: 15px;
+}
+
+.profit-positive,
+.profit-figures strong.profit-positive {
+    color: #15803d;
+}
+
+.profit-negative,
+.profit-figures strong.profit-negative {
+    color: var(--danger-text);
+}
+
+.expense-card {
+    border-left: 4px solid var(--danger-text);
+}
+
+@media (max-width: 700px) {
+    .net-profit-card {
+        grid-column: 1 / -1;
+    }
+}
+
+/* "Home" button on the profile page: only needed where the bottom bar is hidden (phones). */
+.profile-home-back {
+    margin-bottom: 12px;
+}
+
+@media (min-width: 701px) {
+    .profile-home-back {
+        display: none;
+    }
+}
+
+/* Payment success pop-up: shaking-hands art */
+.popup-art {
+    position: relative;
+    display: inline-grid;
+    width: 96px;
+    height: 96px;
+    place-items: center;
+    border-radius: 50%;
+    background: #dcfce7;
+    font-size: 54px;
+    line-height: 1;
+    animation: popup-ring 1.2s ease-out;
+}
+
+.popup-art::before,
+.popup-art::after {
+    position: absolute;
+    content: "✨";
+    font-size: 18px;
+    animation: popup-twinkle 1.6s ease-in-out infinite;
+}
+
+.popup-art::before {
+    top: 6px;
+    left: 4px;
+}
+
+.popup-art::after {
+    right: 2px;
+    bottom: 10px;
+    animation-delay: .5s;
+}
+
+.popup-art {
+    --shake: 0deg;
+}
+
+@keyframes popup-shake {
+    0%, 100% { transform: rotate(0deg) translateY(0); }
+    20% { transform: rotate(-12deg) translateY(-4px); }
+    40% { transform: rotate(10deg) translateY(2px); }
+    60% { transform: rotate(-8deg) translateY(-3px); }
+    80% { transform: rotate(6deg) translateY(1px); }
+}
+
+@keyframes popup-twinkle {
+    0%, 100% { opacity: .2; transform: scale(.7); }
+    50% { opacity: 1; transform: scale(1.1); }
+}
+
+.popup-art {
+    animation: popup-ring 1.2s ease-out, popup-shake 1.1s ease-in-out .2s 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .popup-art,
+    .popup-art::before,
+    .popup-art::after {
+        animation: none;
+    }
+}
+
+/* Small-phone polish */
+.product-price-row {
+    flex-wrap: wrap;
+}
+
+@media (max-width: 520px) {
+    .vendor-product-card > .text-button {
+        min-height: 38px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+    }
+}

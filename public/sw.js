@@ -1,11 +1,12 @@
-const CACHE_NAME = 'vendora-v3';
+const CACHE_NAME = 'vendora-v4';
 const APP_SHELL = [
     '/',
     '/manifest.webmanifest',
     '/icon.svg',
     '/icon-192.png',
     '/icon-512.png',
-    '/icon-180.png'
+    '/icon-180.png',
+    '/icon-maskable-512.png'
 ];
 
 self.addEventListener('install', event => {
