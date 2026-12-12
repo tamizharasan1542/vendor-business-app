@@ -467,14 +467,20 @@ function renderAuth(message = '') {
 
                 <form id="phoneForm">
                     <p id="accountTypeField" class="form-hint" hidden></p>
-                    <label>Mobile number</label>
-                    <input
-                        id="phone"
-                        type="tel"
-                        placeholder="+919876543210"
-                        autocomplete="tel"
-                        required
-                    >
+                    <label for="phone">Mobile number</label>
+                    <div class="phone-field">
+                        <span class="phone-prefix" aria-hidden="true">🇮🇳 +91</span>
+                        <input
+                            id="phone"
+                            type="tel"
+                            inputmode="numeric"
+                            placeholder="98765 43210"
+                            autocomplete="tel-national"
+                            maxlength="14"
+                            aria-label="10-digit mobile number"
+                            required
+                        >
+                    </div>
                     <button class="primary-button" type="submit">
                         Send OTP
                     </button>
@@ -558,12 +564,16 @@ function renderAuth(message = '') {
     phoneForm.addEventListener('submit', async event => {
         event.preventDefault();
 
-        const phone = document.getElementById('phone').value.trim();
-
-        if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
-            showMessage('Enter your number with country code, e.g. +919876543210.', 'error');
+        // +91 is fixed, so only the 10-digit number is typed. A pasted number
+        // that already has +91, 91 or a leading 0 is cleaned up.
+        let digits = document.getElementById('phone').value.replace(/\D/g, '');
+        if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+        if (!/^[6-9]\d{9}$/.test(digits)) {
+            showMessage('Enter a valid 10-digit mobile number.', 'error');
             return;
         }
+        const phone = `+91${digits}`;
 
         pendingPhone = phone;
         pendingAccountType = authMode === 'signup' ? accountType : '';
