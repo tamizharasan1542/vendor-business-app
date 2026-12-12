@@ -387,6 +387,10 @@ alter table public.products
     add column if not exists cost_price numeric(12,2) not null default 0
     check (cost_price >= 0);
 
+alter table public.products
+    add column if not exists description text,
+    add column if not exists image_url text;
+
 alter table public.customers
     add column if not exists auth_user_id uuid references auth.users(id) on delete set null;
 
@@ -751,7 +755,7 @@ grant update (bank_account_name, bank_account_number, bank_ifsc)
 on public.vendors to authenticated;
 
 revoke select on public.products from authenticated;
-grant select (id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at)
+grant select (id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at, description, image_url)
 on public.products to authenticated;
 grant insert, update, delete on public.products to authenticated;
 
@@ -1086,6 +1090,10 @@ begin
     ) then
         raise exception 'You are already linked to this business';
     end if;
+    -- A number is either a vendor or a customer, never both.
+    if exists (select 1 from public.business_members m where m.user_id = auth.uid()) then
+        raise exception 'This mobile number belongs to a business account and cannot be used as a customer';
+    end if;
 
     verified_phone := '+' || phone_digits;
     insert into public.customer_vendor_requests (
@@ -1254,6 +1262,15 @@ begin
         raise exception 'Owner and business names are required';
     end if;
     owner_phone := nullif(trim(p_phone), '');
+    -- Customer accounts cannot create a business.
+    if exists (select 1 from public.customers c where c.auth_user_id = auth.uid())
+       or exists (
+           select 1 from auth.users u
+           where u.id = auth.uid()
+             and u.raw_user_meta_data ->> 'account_type' = 'customer'
+       ) then
+        raise exception 'This mobile number is registered as a customer and cannot create a business';
+    end if;
 
     insert into public.vendors (
         owner_user_id, owner_name, business_name, phone, address, upi_id,
@@ -1555,13 +1572,9 @@ begin
         end if;
         select
             p.current_stock,
-            coalesce(customer_price.price, p.selling_price) as selling_price
+            p.selling_price
         into product_row
         from public.products as p
-        left join public.customer_product_prices as customer_price
-            on customer_price.product_id = p.id
-           and customer_price.customer_id = p_customer_id
-           and customer_price.vendor_id = v_vendor_id
         where p.id = item.product_id and p.vendor_id = v_vendor_id
         for update of p;
         if not found then
@@ -1593,14 +1606,10 @@ begin
     loop
         select
             p.current_stock,
-            coalesce(customer_price.price, p.selling_price) as selling_price,
+            p.selling_price,
             p.cost_price
         into product_row
         from public.products as p
-        left join public.customer_product_prices as customer_price
-            on customer_price.product_id = p.id
-           and customer_price.customer_id = p_customer_id
-           and customer_price.vendor_id = v_vendor_id
         where p.id = item.product_id and p.vendor_id = v_vendor_id
         for update of p;
 
@@ -2108,13 +2117,9 @@ begin
         end if;
         select
             p.is_active,
-            coalesce(customer_price.price, p.selling_price) as selling_price
+            p.selling_price
         into product_row
         from public.products p
-        left join public.customer_product_prices customer_price
-            on customer_price.product_id = p.id
-           and customer_price.customer_id = v_customer_id
-           and customer_price.vendor_id = p_vendor_id
         where p.id = item.product_id and p.vendor_id = p_vendor_id;
         if not found or not product_row.is_active then
             raise exception 'An order item is unavailable from this business';
@@ -2193,13 +2198,9 @@ begin
         end if;
         select
             p.is_active,
-            coalesce(customer_price.price, p.selling_price) as selling_price
+            p.selling_price
         into product_row
         from public.products p
-        left join public.customer_product_prices customer_price
-            on customer_price.product_id = p.id
-           and customer_price.customer_id = v_customer_id
-           and customer_price.vendor_id = p_vendor_id
         where p.id = item.product_id and p.vendor_id = p_vendor_id;
         if not found or not product_row.is_active then
             raise exception 'An order item is unavailable from this business';
@@ -2570,5 +2571,95 @@ on public.customer_vendor_requests(vendor_id, status, created_at desc);
 
 create index if not exists idx_purchases_vendor_date
 on public.purchases(vendor_id, purchase_date);
+
+notify pgrst, 'reload schema';
+
+-- Business phone numbers cannot be added as new customers. Rows that already
+-- exist are untouched; the check only runs when a customer row is inserted.
+create or replace function public.block_business_phone_as_customer()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    new_digits text := regexp_replace(coalesce(new.phone, ''), '[^0-9]', '', 'g');
+begin
+    if new_digits = '' then
+        return new;
+    end if;
+    if exists (
+           select 1 from public.vendors v
+           where regexp_replace(coalesce(v.phone, ''), '[^0-9]', '', 'g') = new_digits
+       )
+       or exists (
+           select 1 from public.business_members m
+           where regexp_replace(coalesce(m.phone, ''), '[^0-9]', '', 'g') = new_digits
+       ) then
+        raise exception 'This mobile number belongs to a business account and cannot be used as a customer';
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists customers_block_business_phone on public.customers;
+create trigger customers_block_business_phone
+before insert on public.customers
+for each row execute function public.block_business_phone_as_customer();
+
+-- Customers can read the payment history of their own bills.
+drop policy if exists "customer_payments_read" on public.payments;
+create policy "customer_payments_read"
+on public.payments for select to authenticated
+using (
+    exists (
+        select 1
+        from public.sales s
+        join public.customers c on c.id = s.customer_id
+        where s.id = payments.sale_id
+          and c.auth_user_id = (select auth.uid())
+    )
+);
+
+-- Product photos. Wrapped so a storage permission problem can never roll back
+-- the rest of this script; if it fails, create the bucket in Dashboard > Storage.
+do $$
+begin
+    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+    values (
+        'product-images', 'product-images', true, 5242880,
+        array['image/jpeg', 'image/png', 'image/webp']
+    )
+    on conflict (id) do update
+    set public = true,
+        file_size_limit = 5242880,
+        allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
+
+    -- Files live under <business id>/<file name>; only owners and managers of
+    -- that business may write there. The bucket is public so customers see photos.
+    drop policy if exists "product_images_insert" on storage.objects;
+    create policy "product_images_insert"
+    on storage.objects for insert to authenticated
+    with check (
+        bucket_id = 'product-images'
+        and public.has_business_management_access(((storage.foldername(name))[1])::uuid)
+    );
+    drop policy if exists "product_images_update" on storage.objects;
+    create policy "product_images_update"
+    on storage.objects for update to authenticated
+    using (
+        bucket_id = 'product-images'
+        and public.has_business_management_access(((storage.foldername(name))[1])::uuid)
+    );
+    drop policy if exists "product_images_delete" on storage.objects;
+    create policy "product_images_delete"
+    on storage.objects for delete to authenticated
+    using (
+        bucket_id = 'product-images'
+        and public.has_business_management_access(((storage.foldername(name))[1])::uuid)
+    );
+exception when others then
+    raise notice 'Product image storage setup skipped: %', sqlerrm;
+end $$;
 
 notify pgrst, 'reload schema';
