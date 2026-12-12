@@ -4001,6 +4001,26 @@ function closeGuidedTour() {
     if (guide.restoreFocus?.isConnected) guide.restoreFocus.focus();
 }
 
+// Finds the first visible element for a tour step. On phones some sections
+// (for example Sales or Expenses) are not in the bottom bar, so for those the
+// "More" menu is opened and its copy of the button is used instead.
+function findTourTarget(selector, openMenu = false) {
+    const visible = () => [...document.querySelectorAll(selector)]
+        .find(element => !element.hidden && element.getClientRects().length);
+    let target = visible();
+    if (!target && selector.startsWith('[data-section=')) {
+        const menu = document.getElementById('mobileNavMenu');
+        if (menu && menu.querySelector(selector)) {
+            if (openMenu && menu.hidden) {
+                menu.hidden = false;
+                document.getElementById('mobileMenuButton')?.setAttribute('aria-expanded', 'true');
+            }
+            target = visible();
+        }
+    }
+    return target || null;
+}
+
 function positionGuidedTour(guide, target) {
     const spotlight = guide.layer.querySelector('.guide-spotlight');
     const callout = guide.layer.querySelector('.guide-callout');
@@ -4047,7 +4067,7 @@ async function showGuidedTourStep(index) {
 
     guide.index = index;
     const callout = guide.layer.querySelector('.guide-callout');
-    const target = document.querySelector(step.target);
+    const target = findTourTarget(step.target, true);
     const spotlight = guide.layer.querySelector('.guide-spotlight');
     const description = guide.layer.querySelector('.guide-description');
     const next = guide.layer.querySelector('.guide-next');
@@ -4110,8 +4130,8 @@ function startGuidedTour(tourId) {
         layer,
         restoreFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
         positionTarget: () => {
-            const target = document.querySelector(guide.scenario.steps[guide.index].target);
-            if (target && target.getClientRects().length) positionGuidedTour(guide, target);
+            const target = findTourTarget(guide.scenario.steps[guide.index].target);
+            if (target) positionGuidedTour(guide, target);
         },
         handleKeydown: event => {
             if (event.key === 'Escape') {
