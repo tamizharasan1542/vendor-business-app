@@ -196,6 +196,20 @@ function readableError(error) {
     return message || 'Supabase returned no error details. Apply the latest supabase/schema.sql in the SQL Editor and verify that this app points to that project.';
 }
 
+// supabase.functions.invoke hides the function's own message behind
+// "Edge Function returned a non-2xx status code". Read the real reason from
+// the response body so users see what went wrong.
+async function edgeFunctionError(error, fallback) {
+    try {
+        const body = await error?.context?.json?.();
+        if (body?.error) return String(body.error);
+        if (body?.message) return String(body.message);
+    } catch {
+        // The response had no JSON body; use the generic message below.
+    }
+    return error?.message || fallback;
+}
+
 function formatMoney(value) {
     return new Intl.NumberFormat('en-IN', {
         style: 'currency',
@@ -2480,7 +2494,7 @@ async function startRazorpayPayment(vendorId, saleIds, button) {
         const { data: order, error } = await supabase.functions.invoke('create-razorpay-order', {
             body: { vendorId, saleIds }
         });
-        if (error) throw new Error(error.message || 'Could not start the Razorpay payment.');
+        if (error) throw new Error(await edgeFunctionError(error, 'Could not start the Razorpay payment.'));
         await loadRazorpayCheckout();
         const checkout = new window.Razorpay({
             key: order.keyId,
@@ -2507,7 +2521,7 @@ async function startRazorpayPayment(vendorId, saleIds, button) {
                     showPopup({
                         type: 'warning',
                         title: 'Confirming your payment',
-                        message: `Razorpay is confirming the payment. The bill will update after verification. ${verifyError.message || ''}`.trim()
+                        message: `Razorpay is confirming the payment. The bill will update after verification. ${await edgeFunctionError(verifyError, '')}`.trim()
                     });
                     return;
                 }
@@ -4826,7 +4840,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
                 }
             });
             if (error) {
-                renderProfile(error.message || 'Could not save Razorpay settings.', 'error', 'razorpay');
+                renderProfile(await edgeFunctionError(error, 'Could not save Razorpay settings.'), 'error', 'razorpay');
                 return;
             }
             renderProfile('Razorpay settings saved. Test a payment before accepting live payments.', 'success', 'razorpay');
