@@ -4189,3 +4189,288 @@ body.sheet-open {
     box-shadow: none;
     outline: none;
 }
+
+/* Product card actions: edit + delete */
+.product-card-actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 6px;
+}
+
+.product-card-actions .product-edit-button {
+    position: static;
+}
+
+.product-delete-button {
+    color: var(--danger-text);
+}
+
+.product-delete-button:hover {
+    background: var(--danger-soft);
+}
+
+.vendor-product-info {
+    padding-right: 84px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Loading screen shown while signing in                               */
+/* ------------------------------------------------------------------ */
+.busy-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--page) 88%, transparent);
+    backdrop-filter: blur(6px);
+    animation: popup-fade .2s ease-out;
+}
+
+.busy-card {
+    display: grid;
+    justify-items: center;
+    gap: 14px;
+    padding: 24px;
+    text-align: center;
+}
+
+.busy-logo {
+    position: relative;
+    display: grid;
+    width: 96px;
+    height: 96px;
+    place-items: center;
+}
+
+.busy-logo img {
+    width: 64px;
+    height: 64px;
+    border-radius: 18px;
+    box-shadow: var(--shadow);
+    animation: busy-pulse 1.4s ease-in-out infinite;
+}
+
+.busy-ring {
+    position: absolute;
+    inset: 0;
+    border: 3px solid var(--accent-soft);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: busy-spin .9s linear infinite;
+}
+
+.busy-text {
+    font-size: 17px;
+}
+
+.busy-card .startup-loading-bar {
+    position: static;
+    width: min(190px, calc(100vw - 64px));
+    margin-top: 6px;
+    transform: none;
+}
+
+@keyframes busy-spin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes busy-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.07); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .busy-ring,
+    .busy-logo img {
+        animation: none;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Customised dropdowns                                                */
+/* ------------------------------------------------------------------ */
+.cselect {
+    position: relative;
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.cselect-native {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+.cselect-button {
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--input-border);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.cselect-button:hover {
+    border-color: var(--accent);
+}
+
+.cselect.open .cselect-button,
+.cselect-button:focus-visible {
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.cselect-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cselect-label.placeholder {
+    color: var(--muted);
+}
+
+.cselect-button svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    color: var(--muted);
+    transition: transform .15s ease;
+}
+
+.cselect.open .cselect-button svg {
+    transform: rotate(180deg);
+}
+
+.cselect.disabled .cselect-button {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.cselect-panel {
+    position: fixed;
+    z-index: 500;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 16px 40px rgba(20, 12, 32, .22);
+    animation: popup-fade .12s ease-out;
+}
+
+.cselect-options {
+    display: grid;
+    max-height: inherit;
+    overflow-y: auto;
+    padding: 6px;
+}
+
+.cselect-option {
+    display: flex;
+    min-height: 42px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.cselect-option:hover,
+.cselect-option:focus-visible {
+    outline: none;
+    background: var(--accent-soft);
+}
+
+.cselect-option.selected {
+    color: var(--accent);
+    font-weight: 700;
+}
+
+.cselect-option svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+}
+
+.cselect-option:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+
+.cselect-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 499;
+    background: rgba(20, 12, 32, .45);
+    animation: popup-fade .15s ease-out;
+}
+
+.cselect-panel.cselect-sheet {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    max-height: 70vh;
+    padding-bottom: env(safe-area-inset-bottom);
+    border: 0;
+    border-radius: 22px 22px 0 0;
+    animation: sheet-up .2s ease-out;
+}
+
+.cselect-sheet-handle {
+    width: 42px;
+    height: 4px;
+    margin: 10px auto 4px;
+    border-radius: 4px;
+    background: var(--border);
+}
+
+.cselect-sheet-title {
+    padding: 6px 18px 8px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+
+.cselect-sheet .cselect-options {
+    max-height: calc(70vh - 72px);
+    padding: 4px 10px 12px;
+}
+
+.cselect-sheet .cselect-option {
+    min-height: 50px;
+    font-size: 16px;
+}
+
+body.cselect-sheet-open {
+    overflow: hidden;
+}

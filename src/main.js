@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import './style.css';
+import { initCustomSelects } from './customSelect.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const app = document.getElementById('app');
+initCustomSelects();
 
 if (!supabaseUrl || !supabaseKey) {
     app.innerHTML = `
@@ -106,6 +108,7 @@ const iconPaths = {
     cart: '<path d="M3 3h2l2.4 12.4a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 8H6"/><circle cx="10" cy="21" r="1"/><circle cx="18" cy="21" r="1"/>',
     vendors: '<path d="M3 10h18"/><path d="M5 10v10h14V10"/><path d="m3 10 2-6h14l2 6"/><path d="M9 20v-5h6v5"/>',
     edit: '<path d="M21.2 6.8a2.8 2.8 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5Z"/><path d="m15 5 4 4"/>',
+    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/>',
     camera: '<path d="M4 8h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/>',
     orderPending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     orderAccepted: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
@@ -165,49 +168,92 @@ function escapeHtml(value = '') {
     })[character]);
 }
 
+// Plain-language messages for people who are not technical.
+const friendlyMessages = [
+    [/token has expired or is invalid|otp.*(expired|invalid)|invalid.*otp|verification.*(failed|invalid)/i,
+        "That code isn't right or has expired. Please check it, or go back and ask for a new code."],
+    [/only request this after (\d+) seconds?/i, null],
+    [/rate limit|too many requests|over_sms_send_rate_limit|over_request_rate_limit/i,
+        'Too many attempts. Please wait a few minutes and try again.'],
+    [/signups? not allowed|user not found|user.*not.*registered/i,
+        "We couldn't find an account for this number. Tap Create account first."],
+    [/error sending (confirmation )?otp|error running hook|failed to send sms|sms.*(provider|failed)|hook.*(timeout|failed)/i,
+        "We couldn't send the SMS code right now. Please try again in a minute."],
+    [/failed to fetch|networkerror|load failed|network request failed|failed to send a request to the edge function/i,
+        'No internet connection. Please check your network and try again.'],
+    [/jwt expired|invalid refresh token|session (has )?expired|auth session missing|sign in again|sign in before/i,
+        'Your session has ended. Please sign in again.'],
+    [/orders must be placed at least one day in advance|daily orders must start at least one day in advance/i,
+        'Orders can only be placed for tomorrow or a later date.'],
+    [/not enough stock/i, "There isn't enough stock for one of the items. Please try a smaller quantity."],
+    [/order item is unavailable/i, 'One of the items is no longer available from this business.'],
+    [/choose one of your saved delivery locations/i, 'Please choose a delivery location.'],
+    [/linked customer account is required/i, 'Please connect with this business before placing an order.'],
+    [/belongs to a business account and cannot be used as a customer/i,
+        "This number is registered as a vendor, so it can't be used as a customer."],
+    [/registered as a customer and cannot create a business/i,
+        "This number is registered as a customer, so it can't create a business."],
+    [/already linked to this business/i, 'You are already connected to this business.'],
+    [/has not configured razorpay|not enabled online payments/i,
+        "This business hasn't turned on online payments yet. Please pay them directly."],
+    [/only this business owner can configure payments|only a business owner/i,
+        'Only the business owner can do this.'],
+    [/duplicate key|already exists/i, 'That already exists.'],
+    [/row-level security|permission denied|not authorized|forbidden/i,
+        "You don't have permission to do that."]
+];
+
+// Text that is clearly meant for developers, not for the people using the app.
+const technicalMessage = /violates|relation "|column .* (does not exist|of relation)|could not find the (table|function)|schema cache|syntax error|function public\.|null value in column|invalid input syntax|uuid|pgrst|postgres|sql|stack|undefined|\[object/i;
+
 function readableError(error) {
     const message = error?.message?.trim() || error?.details?.trim() || '';
-    if (/column reference ["']?phone_digits["']? is ambiguous/i.test(message)) {
-        return `${message} Run the updated full supabase/schema.sql in the Supabase SQL Editor, then refresh the app.`;
+    if (message || error?.code) console.error('App error:', error);
+
+    const waitMatch = message.match(/only request this after (\d+) seconds?/i);
+    if (waitMatch) return `Please wait ${waitMatch[1]} seconds before asking for another code.`;
+
+    for (const [pattern, friendly] of friendlyMessages) {
+        if (friendly && pattern.test(message)) return friendly;
     }
-    if (
-        /business_members|business_invitations|accept_business_invitations|create_business/i.test(message)
-        && /schema cache|does not exist|not found/i.test(message)
-    ) {
-        return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor, then reload the API schema cache.`;
+    if (Number(error?.status) === 429) return 'Too many attempts. Please wait a few minutes and try again.';
+    if (Number(error?.status) === 403 || error?.code === '42501') {
+        return "You don't have permission to do that.";
     }
-    if (/image_url|products?\.description|column .*(description|image_url)/i.test(message)
-        && /column|schema cache/i.test(message)) {
-        return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor (it adds product photos and descriptions), then refresh the app.`;
+
+    if (technicalMessage.test(message) || !message) {
+        // Business owners can fix a missing database update; customers cannot.
+        if (currentRole === 'vendor' && /schema|column|function|relation|table/i.test(message)) {
+            return `Your database needs an update. Run the latest supabase/schema.sql in the Supabase SQL Editor, then refresh the app. (${message.slice(0, 140)})`;
+        }
+        return 'Something went wrong on our side. Please try again in a moment.';
     }
-    if (/could not find the function/i.test(message)) {
-        return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor, then refresh the app.`;
-    }
-    if (/could not find the table .*schema cache/i.test(message)) {
-        return `${message} Run the latest supabase/schema.sql in the Supabase SQL Editor, then refresh the API schema cache with NOTIFY pgrst, 'reload schema'. Confirm VITE_SUPABASE_URL points to the same Supabase project.`;
-    }
-    if (
-        Number(error?.status) === 403
-        || error?.code === '42501'
-        || /permission denied/i.test(message)
-    ) {
-        return `${message || 'Supabase denied database access.'} Apply the latest supabase/schema.sql in the Supabase SQL Editor and verify that this app points to that project.`;
-    }
-    return message || 'Supabase returned no error details. Apply the latest supabase/schema.sql in the SQL Editor and verify that this app points to that project.';
+    return message;
 }
 
 // supabase.functions.invoke hides the function's own message behind
 // "Edge Function returned a non-2xx status code". Read the real reason from
 // the response body so users see what went wrong.
 async function edgeFunctionError(error, fallback) {
-    try {
-        const body = await error?.context?.json?.();
-        if (body?.error) return String(body.error);
-        if (body?.message) return String(body.message);
-    } catch {
-        // The response had no JSON body; use the generic message below.
+    const response = error?.context;
+    let reason = '';
+    if (response && typeof response.text === 'function') {
+        try {
+            const text = (await response.text()).trim();
+            try {
+                const body = JSON.parse(text);
+                reason = String(body?.error?.message || body?.error || body?.message || body?.msg || '');
+            } catch {
+                reason = text.slice(0, 200);
+            }
+        } catch {
+            // The body could not be read; use the generic message below.
+        }
     }
-    return error?.message || fallback;
+    return readableError({
+        message: reason || error?.message || fallback,
+        status: response?.status
+    });
 }
 
 function formatMoney(value) {
@@ -462,6 +508,30 @@ function showMessage(message, type = 'success') {
     element.hidden = false;
 }
 
+// Full-screen loading screen with the logo, shown while a slow step runs.
+function showBusy(text = 'Please wait…') {
+    let overlay = document.getElementById('busyOverlay');
+    if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'busyOverlay';
+        overlay.className = 'busy-overlay';
+        overlay.setAttribute('role', 'status');
+        overlay.setAttribute('aria-live', 'polite');
+        overlay.innerHTML = `
+            <div class="busy-card">
+                <div class="busy-logo"><img src="/icon.svg" alt=""><span class="busy-ring" aria-hidden="true"></span></div>
+                <strong class="busy-text"></strong>
+                <div class="startup-loading-bar" aria-hidden="true"><span></span></div>
+            </div>`;
+        document.body.append(overlay);
+    }
+    overlay.querySelector('.busy-text').textContent = text;
+}
+
+function hideBusy() {
+    document.getElementById('busyOverlay')?.remove();
+}
+
 function renderAuth(message = '') {
     app.innerHTML = `
         <div class="auth-wrapper">
@@ -614,33 +684,44 @@ function renderAuth(message = '') {
 
         phoneForm.hidden = true;
         otpForm.hidden = false;
-        showMessage('OTP requested. Check your phone or use your configured test OTP.');
+        showMessage(`We've sent a 6-digit code to +91 ${phone.slice(3, 8)} ${phone.slice(8)}. Enter it below.`);
     });
 
     otpForm.addEventListener('submit', async event => {
         event.preventDefault();
 
-        const token = document.getElementById('otp').value.trim();
+        const token = document.getElementById('otp').value.replace(/\D/g, '');
+        if (token.length !== 6) {
+            showMessage('Enter the 6-digit code from your SMS.', 'error');
+            return;
+        }
 
         const button = otpForm.querySelector('button[type="submit"]');
         button.disabled = true;
         button.textContent = 'Verifying...';
+        showBusy('Verifying your code…');
 
-        const { error } = await supabase.auth.verifyOtp({
-            phone: pendingPhone,
-            token,
-            type: 'sms'
-        });
+        try {
+            const { error } = await supabase.auth.verifyOtp({
+                phone: pendingPhone,
+                token,
+                type: 'sms'
+            });
 
-        button.disabled = false;
-        button.textContent = 'Verify and continue';
+            if (error) {
+                showMessage(readableError(error), 'error');
+                return;
+            }
 
-        if (error) {
-            showMessage(readableError(error), 'error');
-            return;
+            showBusy('Signing you in…');
+            await loadApplication(pendingAccountType);
+        } finally {
+            hideBusy();
+            if (button.isConnected) {
+                button.disabled = false;
+                button.textContent = 'Verify and continue';
+            }
         }
-
-        await loadApplication(pendingAccountType);
     });
 
     document.getElementById('changePhone').addEventListener('click', () => {
@@ -1080,7 +1161,7 @@ async function renderDashboard() {
 
     const range = dateRange(dashboardPeriod);
     const [productsResult, customersResult, purchasesResult, salesResult, expensesResult, outstandingSalesResult] = await Promise.all([
-        supabase.from('products').select('id', { count: 'exact', head: true }).eq('vendor_id', currentVendor.id),
+        supabase.from('products').select('id', { count: 'exact', head: true }).eq('vendor_id', currentVendor.id).eq('is_active', true),
         supabase.from('customers').select('id', { count: 'exact', head: true }).eq('vendor_id', currentVendor.id),
         supabase.from('purchases').select('total_amount, purchase_date')
             .eq('vendor_id', currentVendor.id).gte('purchase_date', range.start).lte('purchase_date', range.end),
@@ -1457,7 +1538,8 @@ async function renderOperationsDashboard() {
     const [productsResult, ordersResult, salesResult] = await Promise.all([
         supabase.from('products')
             .select('id', { count: 'exact', head: true })
-            .eq('vendor_id', currentVendor.id),
+            .eq('vendor_id', currentVendor.id)
+            .eq('is_active', true),
         supabase.from('customer_orders')
             .select('id', { count: 'exact', head: true })
             .eq('vendor_id', currentVendor.id)
@@ -1562,7 +1644,7 @@ async function renderProducts() {
     const canManageProducts = currentBusinessRole !== 'operations';
     const [productsResult, catalogResult] = await Promise.all([
         supabase.from('products').select('id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at, description, image_url')
-            .eq('vendor_id', currentVendor.id).order('created_at', { ascending: false }),
+            .eq('vendor_id', currentVendor.id).eq('is_active', true).order('created_at', { ascending: false }),
         canManageProducts
             ? supabase.rpc('get_purchase_catalog', { p_vendor_id: currentVendor.id })
             : Promise.resolve({ data: [], error: null })
@@ -1642,7 +1724,10 @@ async function renderProducts() {
                             <span>Stock: ${Number(product.current_stock).toLocaleString('en-IN')}</span>
                         </div>
                     </div>
-                    ${showForm ? `<button class="product-edit-button" type="button" data-edit-product="${product.id}" aria-label="Edit ${escapeHtml(product.name)}" title="Edit">${iconSvg('edit')}</button>` : ''}
+                    ${showForm ? `<div class="product-card-actions">
+                        <button class="product-edit-button" type="button" data-edit-product="${product.id}" aria-label="Edit ${escapeHtml(product.name)}" title="Edit">${iconSvg('edit')}</button>
+                        <button class="product-edit-button product-delete-button" type="button" data-delete-product="${product.id}" aria-label="Delete ${escapeHtml(product.name)}" title="Delete">${iconSvg('trash')}</button>
+                    </div>` : ''}
                 </article>
             `).join('')}</div>` : '<p class="muted">No products added yet.</p>'}
         </div>
@@ -1708,6 +1793,65 @@ async function renderProducts() {
     document.getElementById('cancelProductEdit')?.addEventListener('click', () => {
         editingProductId = null;
         renderProducts();
+    });
+    document.querySelectorAll('[data-delete-product]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const product = data.find(item => item.id === button.dataset.deleteProduct);
+            if (!product) return;
+            if (Number(product.current_stock) > 0) {
+                showPopup({
+                    type: 'warning',
+                    title: 'This product still has stock',
+                    message: `${product.name} has ${Number(product.current_stock).toLocaleString('en-IN')} ${product.unit} in stock. A product can only be deleted when its stock is 0.`
+                });
+                return;
+            }
+            const choice = await showPopup({
+                type: 'warning',
+                title: `Delete ${product.name}?`,
+                message: 'Customers will no longer see this product. This cannot be undone.',
+                sound: false,
+                actions: [
+                    { id: 'cancel', label: 'Keep it', variant: 'secondary' },
+                    { id: 'delete', label: 'Delete', variant: 'primary' }
+                ]
+            });
+            if (choice !== 'delete') return;
+            button.disabled = true;
+            const { data: result, error } = await supabase.rpc('delete_product', { p_product_id: product.id });
+            if (error) {
+                button.disabled = false;
+                showPopup({ type: 'error', title: 'Could not delete the product', message: readableError(error) });
+                return;
+            }
+            if (result?.status === 'blocked_stock') {
+                button.disabled = false;
+                showPopup({
+                    type: 'warning',
+                    title: 'This product still has stock',
+                    message: `${product.name} still has ${Number(result.stock).toLocaleString('en-IN')} ${product.unit} in stock. Sell or adjust the stock to 0 first.`
+                });
+            } else if (result?.status === 'blocked_routine') {
+                button.disabled = false;
+                const names = (result.names || []).join(', ');
+                const more = Number(result.customers) - (result.names || []).length;
+                showPopup({
+                    type: 'warning',
+                    title: 'Daily routine customers',
+                    message: `${product.name} is part of the daily routine order of ${result.customers} customer${Number(result.customers) === 1 ? '' : 's'}${names ? ` (${names}${more > 0 ? ` and ${more} more` : ''})` : ''}. Ask them to stop or change their routine order, then try again.`
+                });
+            } else if (result?.status === 'blocked_orders') {
+                button.disabled = false;
+                showPopup({
+                    type: 'warning',
+                    title: 'Upcoming orders include this product',
+                    message: `${product.name} is on ${result.orders} upcoming order${Number(result.orders) === 1 ? '' : 's'}. Deliver or cancel ${Number(result.orders) === 1 ? 'it' : 'them'} first, then delete the product.`
+                });
+            } else {
+                await renderProducts();
+                showMessage(`${product.name} was deleted.`);
+            }
+        });
     });
     document.querySelectorAll('[data-edit-product]').forEach(button => {
         button.addEventListener('click', async () => {
@@ -2241,7 +2385,7 @@ async function renderSales() {
 
     const [productsResult, customersResult, salesResult] = await Promise.all([
         supabase.from('products').select('id, name, unit, selling_price, current_stock')
-            .eq('vendor_id', currentVendor.id).order('name'),
+            .eq('vendor_id', currentVendor.id).eq('is_active', true).order('name'),
         supabase.from('customers').select('id, name, phone')
             .eq('vendor_id', currentVendor.id).order('name'),
         salesQuery

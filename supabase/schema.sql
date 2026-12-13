@@ -1663,6 +1663,7 @@ begin
     select p.id, p.name, p.unit, p.cost_price, p.current_stock
     from public.products p
     where p.vendor_id = p_vendor_id
+      and p.is_active
     order by p.name;
 end;
 $$;
@@ -2688,5 +2689,85 @@ end;
 $$;
 revoke all on function public.get_sale_profits(uuid, uuid[]) from public;
 grant execute on function public.get_sale_profits(uuid, uuid[]) to authenticated;
+
+-- The server-side role used by Edge Functions (payments, push, SMS) needs
+-- explicit access: newer Supabase projects do not grant it on new tables.
+-- service_role bypasses row-level security and is never exposed to browsers.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
+alter default privileges in schema public
+    grant select, insert, update, delete on tables to service_role;
+alter default privileges in schema public
+    grant usage, select on sequences to service_role;
+
+-- Deleting a product. Blocked while it still has stock, is part of a daily
+-- routine, or is on an upcoming order. A product that already appears in
+-- past bills or purchases is hidden (is_active = false) instead of being
+-- removed, so old bills keep working.
+create or replace function public.delete_product(p_product_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    product_row public.products%rowtype;
+    routine_names text[];
+    routine_total integer;
+    upcoming_orders integer;
+    has_history boolean;
+begin
+    select * into product_row from public.products where id = p_product_id for update;
+    if not found or auth.uid() is null
+       or not public.has_business_management_access(product_row.vendor_id) then
+        raise exception 'Product not found for this business';
+    end if;
+
+    if product_row.current_stock > 0 then
+        return jsonb_build_object('status', 'blocked_stock', 'stock', product_row.current_stock);
+    end if;
+
+    select count(distinct s.customer_id),
+           coalesce((array_agg(distinct c.name))[1:5], '{}')
+    into routine_total, routine_names
+    from public.customer_order_schedule_items i
+    join public.customer_order_schedules s on s.id = i.schedule_id and s.active
+    join public.customers c on c.id = s.customer_id
+    where i.product_id = p_product_id;
+    if routine_total > 0 then
+        return jsonb_build_object(
+            'status', 'blocked_routine',
+            'customers', routine_total,
+            'names', to_jsonb(routine_names)
+        );
+    end if;
+
+    select count(distinct o.id) into upcoming_orders
+    from public.customer_order_items i
+    join public.customer_orders o on o.id = i.order_id
+    where i.product_id = p_product_id
+      and o.status in ('pending', 'accepted');
+    if upcoming_orders > 0 then
+        return jsonb_build_object('status', 'blocked_orders', 'orders', upcoming_orders);
+    end if;
+
+    has_history :=
+        exists (select 1 from public.sale_items where product_id = p_product_id)
+        or exists (select 1 from public.purchase_items where product_id = p_product_id)
+        or exists (select 1 from public.customer_order_items where product_id = p_product_id)
+        or exists (select 1 from public.customer_order_schedule_items where product_id = p_product_id);
+
+    if has_history then
+        update public.products set is_active = false where id = p_product_id;
+        return jsonb_build_object('status', 'archived');
+    end if;
+
+    delete from public.products where id = p_product_id;
+    return jsonb_build_object('status', 'deleted');
+end;
+$$;
+revoke all on function public.delete_product(uuid) from public;
+grant execute on function public.delete_product(uuid) to authenticated;
 
 notify pgrst, 'reload schema';
