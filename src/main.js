@@ -39,13 +39,18 @@ let dashboardDay = '';
 let dashboardMonth = '';
 let dashboardCustomStart = '';
 let dashboardCustomEnd = '';
-let selectedShopVendorId = '';
+let vendorLocation = null;
+let vendorLocationState = 'idle';
+let vendorLocationWatch = null;
+let customerSearchText = '';
+let customerCategoryFilter = '';
+let activeVoiceSearch = null;
 let selectedPayVendorId = '';
 let customerOrderTab = 'pending';
 let editingProductId = null;
-let cart = { vendorId: null, vendorName: '', items: {} };
+let cart = { items: {} };
 try {
-    const savedCart = JSON.parse(sessionStorage.getItem('vendora-cart') || 'null');
+    const savedCart = JSON.parse(sessionStorage.getItem('vendora-cart-v2') || 'null');
     if (savedCart && savedCart.items) cart = savedCart;
 } catch {
     // Ignore unreadable saved carts.
@@ -109,6 +114,9 @@ const iconPaths = {
     vendors: '<path d="M3 10h18"/><path d="M5 10v10h14V10"/><path d="m3 10 2-6h14l2 6"/><path d="M9 20v-5h6v5"/>',
     edit: '<path d="M21.2 6.8a2.8 2.8 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5Z"/><path d="m15 5 4 4"/>',
     trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/>',
+    map: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
     camera: '<path d="M4 8h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/>',
     orderPending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     orderAccepted: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
@@ -358,6 +366,10 @@ function subscribeToNotifications() {
             filter: `recipient_user_id=eq.${currentUser.id}`
         }, payload => {
             unreadNotificationCount += 1;
+            if (payload?.new?.type === 'customer_order_created' && currentRole === 'vendor' && selectedSection === 'orders') {
+                const scrollY = window.scrollY;
+                renderDailyOrders().then(() => window.scrollTo(0, scrollY));
+            }
             if (['bill_paid', 'customer_bill_paid'].includes(payload?.new?.type)) {
                 showPaymentSuccessPopup(
                     payload.new.type === 'bill_paid' ? 'Payment made successfully!' : 'Payment received!',
@@ -386,6 +398,9 @@ function subscribeToNotifications() {
 }
 
 function stopNotificationSubscription() {
+    stopVendorLocationTracking();
+    vendorLocation = null;
+    vendorLocationState = 'idle';
     if (notificationChannel) supabase.removeChannel(notificationChannel);
     notificationChannel = null;
     unreadNotificationCount = 0;
@@ -842,7 +857,7 @@ async function loadApplication(
         currentBusinessRole = null;
         businessMemberships = [];
         localStorage.setItem('business-tracker-active-role', 'customer');
-        selectedSection = 'vendors';
+        selectedSection = 'products';
         await renderDashboard();
         return;
     }
@@ -860,6 +875,7 @@ async function loadApplication(
         localStorage.setItem('business-tracker-active-business', currentVendor.id);
         localStorage.setItem('business-tracker-active-role', 'vendor');
         selectedSection = 'overview';
+        startVendorLocationTracking();
         await renderDashboard();
         return;
     }
@@ -926,7 +942,7 @@ function renderVendorRegistration() {
 
 function renderLayout(content) {
     const navigation = currentRole === 'customer'
-        ? [['vendors', 'Vendors', 'Vendors'], ['products', 'Products', 'Products'], ['orders', 'Orders', 'Orders'], ['payments', 'Payment', 'Payment'], ['notifications', 'Notifications', 'Alerts']]
+        ? [['products', 'Products', 'Shop'], ['cart', 'Cart', 'Cart'], ['orders', 'Orders', 'Orders'], ['payments', 'Payment', 'Payment'], ['notifications', 'Notifications', 'Alerts']]
         : currentBusinessRole === 'operations'
             ? [
                 ['overview', 'Today', 'Home'],
@@ -947,7 +963,7 @@ function renderLayout(content) {
             ['notifications', 'Notifications', 'Alerts']
         ];
     const mobilePrimarySections = currentRole === 'customer'
-        ? ['vendors', 'products', 'orders', 'payments', 'notifications']
+        ? ['products', 'cart', 'orders', 'payments', 'notifications']
         : currentBusinessRole === 'operations'
             ? ['products', 'orders', 'overview', 'sales', 'notifications']
             : ['products', 'customers', 'overview', 'purchases', 'orders'];
@@ -979,6 +995,7 @@ function renderLayout(content) {
                             ${iconSvg(section, 'nav-icon')}
                             <span class="nav-label"><span class="nav-label-full">${title}</span><span class="nav-label-short">${shortTitle}</span></span>
                             ${section === 'notifications' ? `<span class="notification-count" ${unreadNotificationCount ? '' : 'hidden'}>${unreadNotificationCount}</span>` : ''}
+                            ${section === 'cart' ? `<span class="notification-count cart-count" ${cartCount() ? '' : 'hidden'}>${cartCount()}</span>` : ''}
                         </button>
                     `).join('')}
                 </nav>
@@ -1099,6 +1116,8 @@ async function renderDashboard() {
     if (currentRole === 'customer') {
         if (selectedSection === 'products') {
             await renderCustomerProducts();
+        } else if (selectedSection === 'cart') {
+            await renderCustomerCart();
         } else if (selectedSection === 'orders') {
             await renderCustomerOrders();
         } else if (selectedSection === 'payments') {
@@ -1106,8 +1125,8 @@ async function renderDashboard() {
         } else if (selectedSection === 'notifications') {
             await renderNotifications();
         } else {
-            selectedSection = 'vendors';
-            await renderVendorDirectory();
+            selectedSection = 'products';
+            await renderCustomerProducts();
         }
         return;
     }
@@ -1131,10 +1150,6 @@ async function renderDashboard() {
     }
     if (selectedSection === 'requests') {
         await renderCustomerRequests();
-        return;
-    }
-    if (selectedSection === 'directory') {
-        await renderVendorDirectory();
         return;
     }
     if (selectedSection === 'notifications') {
@@ -1639,11 +1654,15 @@ async function uploadProductImage(file) {
 }
 
 const productUnits = ['Litre', 'Kg', 'Packet'];
+const productCategories = [
+    'Dairy', 'Grocery', 'Fruits & Vegetables', 'Beverages', 'Snacks & Sweets', 'Bakery',
+    'Meat & Fish', 'Household', 'Personal care', 'Electronics', 'Stationery', 'Other'
+];
 
 async function renderProducts() {
     const canManageProducts = currentBusinessRole !== 'operations';
     const [productsResult, catalogResult] = await Promise.all([
-        supabase.from('products').select('id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at, description, image_url')
+        supabase.from('products').select('id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at, description, image_url, category')
             .eq('vendor_id', currentVendor.id).eq('is_active', true).order('created_at', { ascending: false }),
         canManageProducts
             ? supabase.rpc('get_purchase_catalog', { p_vendor_id: currentVendor.id })
@@ -1694,6 +1713,14 @@ async function renderProducts() {
                         ${unitOptions.map(unit => `<option value="${escapeHtml(unit)}" ${unit === selectedUnit ? 'selected' : ''}>${escapeHtml(unit)}</option>`).join('')}
                     </select>
                 </label>
+                <label class="form-grid-full">Category
+                    <select id="productCategory">
+                        ${(productToEdit?.category && !productCategories.includes(productToEdit.category)
+                            ? [...productCategories, productToEdit.category]
+                            : productCategories).map(category => `<option value="${escapeHtml(category)}" ${(productToEdit?.category || 'Grocery') === category ? 'selected' : ''}>${escapeHtml(category)}</option>`).join('')}
+                    </select>
+                    <small class="form-hint">Customers use the category when they search for products.</small>
+                </label>
                 <label>Purchase price (per unit)
                     <input id="productCost" type="number" min="0" step="0.01" placeholder="What you pay" value="${productToEdit ? costs.get(productToEdit.id) ?? 0 : ''}" required>
                 </label>
@@ -1718,6 +1745,7 @@ async function renderProducts() {
                         <strong>${escapeHtml(product.name)}</strong>
                         ${product.description ? `<p>${escapeHtml(product.description)}</p>` : ''}
                         <div class="vendor-product-meta">
+                            ${product.category ? `<span class="category-chip">${escapeHtml(product.category)}</span>` : ''}
                             <span>Unit: ${escapeHtml(product.unit)}</span>
                             ${canManageProducts ? `<span>Purchase: ${formatMoney(costs.get(product.id) ?? 0)}</span>` : ''}
                             <span>Customer price: ${formatMoney(product.selling_price)}</span>
@@ -1773,6 +1801,7 @@ async function renderProducts() {
                 cost_price: Number(document.getElementById('productCost').value),
                 selling_price: Number(document.getElementById('productPrice').value),
                 description: document.getElementById('productDescription').value.trim() || null,
+                category: document.getElementById('productCategory').value,
                 image_url: imageUrl
             };
             const { error } = productToEdit
@@ -2701,7 +2730,7 @@ async function startRazorpayPayment(vendorId, saleIds, button) {
 }
 
 // ---------------------------------------------------------------------------
-// Customer shopping: products, cart, checkout and orders
+// Customer shopping: global product search, multi-vendor cart and checkout
 // ---------------------------------------------------------------------------
 
 function linkedBusinesses() {
@@ -2735,61 +2764,77 @@ function productImageMarkup(product, className = 'product-image') {
     return `<span class="${className} product-image-placeholder" aria-hidden="true">${iconSvg('products')}</span>`;
 }
 
-function productSnapshot(product) {
+function productSnapshot(product, vendorName) {
     return {
         id: product.id,
+        vendorId: product.vendor_id,
+        vendorName,
         name: product.name,
         unit: product.unit,
         price: Number(product.selling_price),
-        image_url: product.image_url || null
+        image_url: product.image_url || null,
+        category: product.category || ''
     };
 }
 
+// ----- cart (items from any number of vendors) -----
+
+function cartLines() {
+    return Object.values(cart.items);
+}
+
 function cartCount() {
-    return Object.keys(cart.items).length;
+    return cartLines().length;
 }
 
 function cartTotal() {
-    return Object.values(cart.items)
-        .reduce((total, line) => total + line.qty * line.product.price, 0);
+    return cartLines().reduce((total, line) => total + line.qty * line.product.price, 0);
+}
+
+function groupLinesByVendor(lines) {
+    const groups = new Map();
+    for (const line of lines) {
+        const group = groups.get(line.product.vendorId) || {
+            vendorId: line.product.vendorId,
+            vendorName: line.product.vendorName || 'Vendor',
+            lines: [],
+            subtotal: 0
+        };
+        group.lines.push(line);
+        group.subtotal += line.qty * line.product.price;
+        groups.set(line.product.vendorId, group);
+    }
+    return [...groups.values()];
 }
 
 function persistCart() {
     try {
-        sessionStorage.setItem('vendora-cart', JSON.stringify(cart));
+        sessionStorage.setItem('vendora-cart-v2', JSON.stringify(cart));
     } catch {
         // Session storage can be unavailable in private browsing.
     }
+    updateCartBadge();
 }
 
 function clearCart() {
-    cart = { vendorId: null, vendorName: '', items: {} };
+    cart = { items: {} };
     persistCart();
 }
 
-async function addToCart(product, vendorId, vendorName) {
-    if (cartCount() && cart.vendorId && cart.vendorId !== vendorId) {
-        const choice = await showPopup({
-            type: 'warning',
-            title: 'One business per cart',
-            message: `Your cart already has items from ${cart.vendorName || 'another business'}. You can only order from one business at a time. Clear the cart to start a new one with ${vendorName}?`,
-            actions: [
-                { id: 'keep', label: 'Keep my cart', variant: 'secondary' },
-                { id: 'clear', label: 'Clear cart & add', variant: 'primary' }
-            ]
-        });
-        if (choice !== 'clear') return false;
-        clearCart();
-    }
-    cart.vendorId = vendorId;
-    cart.vendorName = vendorName;
+function updateCartBadge() {
+    document.querySelectorAll('.cart-count').forEach(badge => {
+        badge.textContent = String(cartCount());
+        badge.hidden = !cartCount();
+    });
+}
+
+function addToCart(product, vendorName) {
     const existing = cart.items[product.id];
     cart.items[product.id] = {
-        product: productSnapshot(product),
+        product: productSnapshot(product, vendorName),
         qty: (existing?.qty || 0) + quantityStep(product.unit)
     };
     persistCart();
-    return true;
 }
 
 function changeCartQuantity(productId, direction) {
@@ -2798,17 +2843,20 @@ function changeCartQuantity(productId, direction) {
     const step = quantityStep(line.product.unit);
     line.qty = Math.round((line.qty + direction * step) * 100) / 100;
     if (line.qty <= 0) delete cart.items[productId];
-    if (!cartCount()) clearCart();
     persistCart();
 }
 
 function cartBarMarkup() {
     const count = cartCount();
     if (!count) return '';
+    const vendors = groupLinesByVendor(cartLines()).length;
     return `<button id="openCartButton" class="cart-bar" type="button">
-        <span class="cart-bar-count">${iconSvg('cart')}<span>${count} ${count === 1 ? 'item' : 'items'}</span></span>
-        <span class="cart-bar-vendor">${escapeHtml(cart.vendorName || 'Cart')}</span>
-        <strong>${formatMoney(cartTotal())} · View cart</strong>
+        <span class="cart-bar-icon">${iconSvg('cart')}<b class="cart-bar-badge">${count}</b></span>
+        <span class="cart-bar-info">
+            <strong>${formatMoney(cartTotal())}</strong>
+            <small>${count} ${count === 1 ? 'item' : 'items'} · ${vendors} ${vendors === 1 ? 'vendor' : 'vendors'}</small>
+        </span>
+        <span class="cart-bar-cta">View cart ›</span>
     </button>`;
 }
 
@@ -2820,52 +2868,117 @@ function quantityControlMarkup(productId, qty, disabled = false) {
     </div>`;
 }
 
-async function renderCustomerProducts() {
-    const businesses = linkedBusinesses();
-    if (!businesses.length) {
-        renderLayout(`
-            <div class="section-heading"><div><h1>Products</h1><p class="muted">Connect with a business to see its products.</p></div></div>
-            <div class="panel">
-                <p>You are not connected to any business yet.</p>
-                <button id="goToVendors" class="primary-button" type="button">Choose a business</button>
-            </div>
-        `);
-        document.getElementById('goToVendors').addEventListener('click', () => {
-            selectedSection = 'vendors';
-            renderDashboard();
+// ----- search (text and voice) -----
+
+function productMatches(product, query) {
+    const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return true;
+    const haystack = [
+        product.name, product.description, product.category, product.vendorName,
+        product.unit, String(product.selling_price)
+    ].join(' ').toLowerCase();
+    return tokens.every(token => haystack.includes(token));
+}
+
+function startVoiceSearch(button, input, onText) {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+        showPopup({
+            type: 'info',
+            sound: false,
+            title: 'Voice search is not available',
+            message: 'This browser does not support voice search. You can still type in the search box. Chrome and Safari on most phones support it.'
         });
         return;
     }
-
-    if (!businesses.some(business => business.id === selectedShopVendorId)) {
-        selectedShopVendorId = cart.vendorId && businesses.some(business => business.id === cart.vendorId)
-            ? cart.vendorId
-            : businesses[0].id;
-    }
-    const business = businesses.find(item => item.id === selectedShopVendorId);
-
-    const { data, error } = await supabase.from('products')
-        .select('id, vendor_id, name, unit, selling_price, current_stock, description, image_url')
-        .eq('vendor_id', business.id)
-        .eq('is_active', true)
-        .order('name');
-    if (error) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+    if (activeVoiceSearch) {
+        activeVoiceSearch.stop();
         return;
     }
-    const products = data || [];
+    const recognition = new Recognition();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    activeVoiceSearch = recognition;
+    button.classList.add('listening');
+    button.setAttribute('aria-pressed', 'true');
+    input.placeholder = 'Listening… say a product name';
 
-    const gridMarkup = () => products.length ? products.map(product => {
+    recognition.onresult = event => {
+        const transcript = [...event.results].map(result => result[0].transcript).join(' ').trim();
+        input.value = transcript;
+        onText();
+    };
+    recognition.onerror = event => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            showPopup({
+                type: 'warning',
+                sound: false,
+                title: 'Microphone is blocked',
+                message: 'Allow microphone access for this site in your browser settings, then try again.'
+            });
+        } else if (event.error === 'no-speech') {
+            showMessage("We didn't hear anything. Tap the mic and try again.", 'error');
+        } else if (event.error !== 'aborted') {
+            showMessage('Voice search did not work. Please type your search instead.', 'error');
+        }
+    };
+    recognition.onend = () => {
+        activeVoiceSearch = null;
+        button.classList.remove('listening');
+        button.setAttribute('aria-pressed', 'false');
+        input.placeholder = 'Search products, vendors, categories…';
+    };
+    try {
+        recognition.start();
+    } catch {
+        activeVoiceSearch = null;
+        button.classList.remove('listening');
+    }
+}
+
+async function renderCustomerProducts() {
+    const [productsResult, vendorsResult] = await Promise.all([
+        supabase.from('products')
+            .select('id, vendor_id, name, unit, selling_price, current_stock, description, image_url, category')
+            .eq('is_active', true)
+            .order('name')
+            .limit(1000),
+        supabase.from('customer_vendor_directory')
+            .select('id, business_name, address')
+    ]);
+    const failedResult = [productsResult, vendorsResult].find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
+        return;
+    }
+    const vendorsById = new Map((vendorsResult.data || []).map(vendor => [vendor.id, vendor]));
+    const products = (productsResult.data || [])
+        .filter(product => vendorsById.has(product.vendor_id))
+        .map(product => ({ ...product, vendorName: vendorsById.get(product.vendor_id).business_name }));
+    const categories = [...products.reduce((counts, product) => {
+        if (product.category) counts.set(product.category, (counts.get(product.category) || 0) + 1);
+        return counts;
+    }, new Map()).entries()].sort((first, second) => second[1] - first[1]).map(([name]) => name);
+    if (customerCategoryFilter && !categories.includes(customerCategoryFilter)) customerCategoryFilter = '';
+
+    const visibleProducts = () => products.filter(product =>
+        (!customerCategoryFilter || product.category === customerCategoryFilter)
+        && productMatches(product, customerSearchText)
+    );
+
+    const cardMarkup = product => {
         const line = cart.items[product.id];
         const outOfStock = Number(product.current_stock) <= 0;
-        return `<article class="product-card ${outOfStock ? 'out-of-stock' : ''}" data-product-card="${product.id}">
+        return `<article class="product-card ${outOfStock ? 'out-of-stock' : ''}">
             <div class="product-image-wrap">
                 ${productImageMarkup(product)}
                 ${outOfStock ? '<span class="product-badge">Out of stock</span>' : ''}
             </div>
             <div class="product-card-body">
                 <strong class="product-name">${escapeHtml(product.name)}</strong>
-                <span class="product-unit">${escapeHtml(product.unit)}</span>
+                <span class="product-vendor">${iconSvg('vendors')}<span>${escapeHtml(product.vendorName)}</span></span>
+                <span class="product-unit">${escapeHtml(product.unit)}${product.category ? ` · ${escapeHtml(product.category)}` : ''}</span>
                 ${product.description ? `<p class="product-description">${escapeHtml(product.description)}</p>` : ''}
                 <div class="product-price-row">
                     <strong>${formatMoney(product.selling_price)}</strong>
@@ -2876,324 +2989,101 @@ async function renderCustomerProducts() {
                 <button class="buy-now-button" type="button" data-buy-now="${product.id}" ${outOfStock ? 'disabled' : ''}>Buy now</button>
             </div>
         </article>`;
-    }).join('') : '<div class="panel product-empty"><p class="muted">This business has not added any products yet.</p></div>';
+    };
 
     renderLayout(`
         <div class="section-heading">
             <div>
                 <h1>Products</h1>
-                <p class="muted">Add items to your cart or buy one straight away. Orders are delivered from tomorrow.</p>
+                <p class="muted">Search every vendor in one place. Orders are delivered from tomorrow.</p>
             </div>
-            <label class="shop-vendor-select">Business
-                <select id="shopVendor">
-                    ${businesses.map(item => `<option value="${item.id}" ${item.id === business.id ? 'selected' : ''}>${escapeHtml(item.name)}</option>`).join('')}
-                </select>
-            </label>
         </div>
         <div id="message" class="message" hidden></div>
-        <div id="productGrid" class="product-grid">${gridMarkup()}</div>
-        <div id="cartBarSlot">${cartBarMarkup()}</div>
+        <div class="search-bar">
+            <span class="search-icon">${iconSvg('search')}</span>
+            <input id="productSearch" type="search" inputmode="search" enterkeyhint="search" autocomplete="off"
+                placeholder="Search products, vendors, categories…" value="${escapeHtml(customerSearchText)}" aria-label="Search products">
+            <button id="clearSearch" class="search-clear" type="button" aria-label="Clear search" ${customerSearchText ? '' : 'hidden'}>✕</button>
+            <button id="voiceSearch" class="search-mic" type="button" aria-label="Search by voice" aria-pressed="false">${iconSvg('mic')}</button>
+        </div>
+        ${categories.length ? `<div class="category-row" role="tablist" aria-label="Categories">
+            <button class="category-pill ${customerCategoryFilter ? '' : 'active'}" type="button" data-category="">All</button>
+            ${categories.map(category => `<button class="category-pill ${customerCategoryFilter === category ? 'active' : ''}" type="button" data-category="${escapeHtml(category)}">${escapeHtml(category)}</button>`).join('')}
+        </div>` : ''}
+        <p id="resultCount" class="muted result-count"></p>
+        <div id="productGrid" class="product-grid"></div>
+        <div id="cartBarSlot"></div>
     `);
 
-    const refresh = () => {
-        document.getElementById('productGrid').innerHTML = gridMarkup();
+    const grid = document.getElementById('productGrid');
+    const searchInput = document.getElementById('productSearch');
+    const refreshGrid = () => {
+        const results = visibleProducts();
+        document.getElementById('resultCount').textContent = customerSearchText || customerCategoryFilter
+            ? `${results.length} ${results.length === 1 ? 'result' : 'results'}`
+            : `${products.length} ${products.length === 1 ? 'product' : 'products'} from ${vendorsById.size} ${vendorsById.size === 1 ? 'vendor' : 'vendors'}`;
+        grid.innerHTML = results.length
+            ? results.map(cardMarkup).join('')
+            : `<div class="panel product-empty"><p class="muted">${products.length
+                ? 'No products match your search. Try a different word or clear the filters.'
+                : 'No vendors have added products yet. Please check back soon.'}</p></div>`;
         document.getElementById('cartBarSlot').innerHTML = cartBarMarkup();
-        bindCartBar();
+        document.getElementById('openCartButton')?.addEventListener('click', () => {
+            selectedSection = 'cart';
+            renderDashboard();
+        });
+        updateCartBadge();
     };
-    const bindCartBar = () => {
-        document.getElementById('openCartButton')?.addEventListener('click', () => openCartCheckout(refresh));
-    };
-    bindCartBar();
+    refreshGrid();
 
-    document.getElementById('shopVendor').addEventListener('change', event => {
-        selectedShopVendorId = event.target.value;
-        renderCustomerProducts();
+    const onSearch = () => {
+        customerSearchText = searchInput.value.trim();
+        document.getElementById('clearSearch').hidden = !customerSearchText;
+        refreshGrid();
+    };
+    searchInput.addEventListener('input', onSearch);
+    document.getElementById('clearSearch').addEventListener('click', () => {
+        searchInput.value = '';
+        onSearch();
+        searchInput.focus();
+    });
+    document.getElementById('voiceSearch').addEventListener('click', event => {
+        startVoiceSearch(event.currentTarget, searchInput, onSearch);
+    });
+    document.querySelectorAll('[data-category]').forEach(pill => {
+        pill.addEventListener('click', () => {
+            customerCategoryFilter = pill.dataset.category;
+            document.querySelectorAll('[data-category]').forEach(other =>
+                other.classList.toggle('active', other.dataset.category === customerCategoryFilter));
+            refreshGrid();
+        });
     });
 
-    document.getElementById('productGrid').addEventListener('click', async event => {
+    grid.addEventListener('click', event => {
         const addButton = event.target.closest('[data-add-product]');
         const qtyButton = event.target.closest('[data-qty-change]');
         const buyButton = event.target.closest('[data-buy-now]');
         if (addButton) {
             const product = products.find(item => item.id === addButton.dataset.addProduct);
-            if (product && await addToCart(product, business.id, business.name)) refresh();
-            else refresh();
+            if (product) addToCart(product, product.vendorName);
+            refreshGrid();
         } else if (qtyButton) {
             changeCartQuantity(qtyButton.dataset.productId, Number(qtyButton.dataset.qtyChange));
-            refresh();
+            refreshGrid();
         } else if (buyButton) {
             const product = products.find(item => item.id === buyButton.dataset.buyNow);
-            if (!product) return;
-            openCheckout({
-                vendorId: business.id,
-                vendorName: business.name,
-                lines: [{ product: productSnapshot(product), qty: quantityStep(product.unit) }],
-                source: 'buy-now',
-                onClose: refresh
-            });
+            if (product) openBuyNow(product, refreshGrid);
         }
     });
 }
 
-function openCartCheckout(onClose) {
-    if (!cartCount()) return;
-    openCheckout({
-        vendorId: cart.vendorId,
-        vendorName: cart.vendorName,
-        lines: Object.values(cart.items),
-        source: 'cart',
-        onClose
-    });
-}
+// ----- checkout (used by the cart page and "Buy now") -----
 
 function bindGpsButton(buttonId, latitudeId, longitudeId, statusId) {
     const button = document.getElementById(buttonId);
-    button.addEventListener('click', () => {
-        const status = document.getElementById(statusId);
-        if (!navigator.geolocation) {
-            showMessage('This browser does not support GPS location.', 'error');
-            return;
-        }
-        button.disabled = true;
-        button.textContent = 'Finding location…';
-        navigator.geolocation.getCurrentPosition(position => {
-            document.getElementById(latitudeId).value = String(position.coords.latitude);
-            document.getElementById(longitudeId).value = String(position.coords.longitude);
-            status.innerHTML = `GPS location saved: ${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)} · <a href="${escapeHtml(googleMapsLink(position.coords.latitude, position.coords.longitude))}" target="_blank" rel="noopener noreferrer">Check on Google Maps</a>`;
-            button.disabled = false;
-            button.textContent = 'Refresh GPS location';
-        }, error => {
-            button.disabled = false;
-            button.textContent = 'Use current GPS location';
-            showMessage(error.message || 'Could not access GPS location. Check browser permissions.', 'error');
-        }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
-    });
-}
-
-async function openCheckout({ vendorId, vendorName, lines, source, onClose }) {
-    const customer = customerRecordFor(vendorId);
-    if (!customer) {
-        showPopup({ type: 'warning', title: 'Not connected', message: 'Connect with this business before placing an order.' });
-        return;
-    }
-    const minimumDate = tomorrowDateString();
-    let items = lines.map(line => ({ product: line.product, qty: line.qty }));
-    let locations = [];
-
-    const loadLocations = async () => {
-        const { data, error } = await supabase.from('customer_locations')
-            .select('id, label, address, latitude, longitude')
-            .eq('customer_id', customer.id)
-            .eq('vendor_id', vendorId)
-            .order('created_at', { ascending: false });
-        if (error) throw error;
-        locations = data || [];
-    };
-    try {
-        await loadLocations();
-    } catch (error) {
-        showPopup({ type: 'error', title: 'Could not open checkout', message: readableError(error) });
-        return;
-    }
-
-    const backdrop = document.createElement('div');
-    backdrop.className = 'sheet-backdrop';
-    backdrop.innerHTML = `
-        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="checkoutTitle">
-            <div class="sheet-handle" aria-hidden="true"></div>
-            <div class="sheet-header">
-                <div>
-                    <h2 id="checkoutTitle">${source === 'cart' ? 'Your cart' : 'Buy now'}</h2>
-                    <p class="muted">${escapeHtml(vendorName)}</p>
-                </div>
-                <button id="closeCheckout" class="icon-button" type="button" aria-label="Close">✕</button>
-            </div>
-            <div id="checkoutMessage" class="message" hidden></div>
-            <div id="checkoutLines" class="checkout-lines"></div>
-            <form id="checkoutForm">
-                <label>Delivery date
-                    <input id="checkoutDate" type="date" min="${minimumDate}" value="${minimumDate}" required>
-                </label>
-                <p class="form-hint">Orders can only be placed for tomorrow or later, not for the same day.</p>
-                <label class="order-repeat-option">
-                    <input id="checkoutRepeat" type="checkbox">
-                    Repeat this order every day from the selected date (routine order)
-                </label>
-                <label>Delivery location
-                    <select id="checkoutLocation" required></select>
-                </label>
-                <button id="toggleNewLocation" class="text-button" type="button">+ Add a new location</button>
-                <div id="newLocationBox" class="new-location-box" hidden>
-                    <label>Location name<input id="newLocationLabel" placeholder="Home, shop, etc."></label>
-                    <label>Delivery address<textarea id="newLocationAddress" placeholder="Street, area, city"></textarea></label>
-                    <input id="newLocationLatitude" type="hidden">
-                    <input id="newLocationLongitude" type="hidden">
-                    <button id="newLocationGps" class="secondary-button" type="button">Use current GPS location</button>
-                    <p id="newLocationStatus" class="form-hint">Allow location access to save an accurate map pin.</p>
-                    <button id="saveNewLocation" class="secondary-button" type="button">Save location</button>
-                </div>
-                <div class="checkout-total"><span>Total</span><strong id="checkoutTotal"></strong></div>
-                <button id="placeOrderButton" class="primary-button" type="submit">Place order</button>
-            </form>
-        </div>
-    `;
-    document.body.append(backdrop);
-    document.body.classList.add('sheet-open');
-
-    const close = () => {
-        backdrop.remove();
-        document.body.classList.remove('sheet-open');
-        document.removeEventListener('keydown', onKey);
-        onClose?.();
-    };
-    const onKey = event => { if (event.key === 'Escape') close(); };
-    document.addEventListener('keydown', onKey);
-    backdrop.addEventListener('click', event => { if (event.target === backdrop) close(); });
-    backdrop.querySelector('#closeCheckout').addEventListener('click', close);
-
-    const sheetMessage = (text, type = 'error') => {
-        const box = backdrop.querySelector('#checkoutMessage');
-        box.textContent = text;
-        box.className = `message ${type}`;
-        box.hidden = false;
-    };
-    const renderLines = () => {
-        const linesBox = backdrop.querySelector('#checkoutLines');
-        linesBox.innerHTML = items.length ? items.map(line => `
-            <div class="checkout-line">
-                ${productImageMarkup(line.product, 'checkout-thumb')}
-                <div class="checkout-line-info">
-                    <strong>${escapeHtml(line.product.name)}</strong>
-                    <span>${formatMoney(line.product.price)} / ${escapeHtml(line.product.unit)}</span>
-                </div>
-                ${quantityControlMarkup(line.product.id, line.qty)}
-                <strong class="checkout-line-total">${formatMoney(line.qty * line.product.price)}</strong>
-            </div>
-        `).join('') : '<p class="muted">Your cart is empty.</p>';
-        backdrop.querySelector('#checkoutTotal').textContent = formatMoney(
-            items.reduce((total, line) => total + line.qty * line.product.price, 0)
-        );
-        backdrop.querySelector('#placeOrderButton').disabled = !items.length;
-    };
-    const renderLocations = (selectId = '') => {
-        const select = backdrop.querySelector('#checkoutLocation');
-        select.innerHTML = locations.length
-            ? locations.map(location => `<option value="${location.id}" ${location.id === selectId ? 'selected' : ''}>${escapeHtml(location.label)} · ${escapeHtml(location.address)}</option>`).join('')
-            : '<option value="">Add a delivery location first</option>';
-        select.disabled = !locations.length;
-        if (!locations.length) backdrop.querySelector('#newLocationBox').hidden = false;
-    };
-    renderLines();
-    renderLocations();
-
-    backdrop.querySelector('#checkoutLines').addEventListener('click', event => {
-        const button = event.target.closest('[data-qty-change]');
-        if (!button) return;
-        const line = items.find(item => item.product.id === button.dataset.productId);
-        if (!line) return;
-        const direction = Number(button.dataset.qtyChange);
-        line.qty = Math.round((line.qty + direction * quantityStep(line.product.unit)) * 100) / 100;
-        if (line.qty <= 0) items = items.filter(item => item !== line);
-        if (source === 'cart') {
-            changeCartQuantity(line.product.id, direction);
-        }
-        renderLines();
-        if (!items.length) close();
-    });
-
-    backdrop.querySelector('#toggleNewLocation').addEventListener('click', () => {
-        const box = backdrop.querySelector('#newLocationBox');
-        box.hidden = !box.hidden;
-    });
-    bindGpsButtonIn(backdrop, '#newLocationGps', '#newLocationLatitude', '#newLocationLongitude', '#newLocationStatus', sheetMessage);
-    backdrop.querySelector('#saveNewLocation').addEventListener('click', async event => {
-        const button = event.currentTarget;
-        const label = backdrop.querySelector('#newLocationLabel').value.trim();
-        const address = backdrop.querySelector('#newLocationAddress').value.trim();
-        const latitude = Number(backdrop.querySelector('#newLocationLatitude').value);
-        const longitude = Number(backdrop.querySelector('#newLocationLongitude').value);
-        if (!label || !address) {
-            sheetMessage('Enter a location name and address.');
-            return;
-        }
-        if (!backdrop.querySelector('#newLocationLatitude').value || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-            sheetMessage('Use GPS location before saving so the map pin is accurate.');
-            return;
-        }
-        button.disabled = true;
-        const { data, error } = await supabase.from('customer_locations').insert({
-            vendor_id: vendorId, customer_id: customer.id, label, address, latitude, longitude
-        }).select('id').single();
-        button.disabled = false;
-        if (error) {
-            sheetMessage(readableError(error));
-            return;
-        }
-        try {
-            await loadLocations();
-        } catch (loadError) {
-            sheetMessage(readableError(loadError));
-            return;
-        }
-        renderLocations(data.id);
-        backdrop.querySelector('#newLocationBox').hidden = true;
-        backdrop.querySelector('#checkoutMessage').hidden = true;
-    });
-
-    backdrop.querySelector('#checkoutForm').addEventListener('submit', async event => {
-        event.preventDefault();
-        const date = backdrop.querySelector('#checkoutDate').value;
-        const locationId = backdrop.querySelector('#checkoutLocation').value;
-        if (!date || date < tomorrowDateString()) {
-            sheetMessage('Orders cannot be placed for the same day. Choose tomorrow or a later date.');
-            return;
-        }
-        if (!locationId) {
-            sheetMessage('Choose or add a delivery location.');
-            return;
-        }
-        const repeatsDaily = backdrop.querySelector('#checkoutRepeat').checked;
-        const button = backdrop.querySelector('#placeOrderButton');
-        button.disabled = true;
-        button.textContent = 'Placing order…';
-        const { error } = await supabase.rpc(
-            repeatsDaily ? 'create_customer_order_schedule' : 'place_customer_order',
-            {
-                p_vendor_id: vendorId,
-                p_location_id: locationId,
-                ...(repeatsDaily ? { p_starts_on: date } : { p_scheduled_for: date }),
-                p_items: items.map(line => ({ product_id: line.product.id, quantity: line.qty }))
-            }
-        );
-        if (error) {
-            button.disabled = false;
-            button.textContent = 'Place order';
-            sheetMessage(readableError(error));
-            return;
-        }
-        if (repeatsDaily) {
-            const { error: materializeError } = await supabase.rpc('materialize_customer_orders', {
-                p_vendor_id: vendorId,
-                p_order_date: date
-            });
-            if (materializeError) console.error('Could not create the first routine order:', materializeError);
-        }
-        if (source === 'cart') clearCart();
-        backdrop.remove();
-        document.body.classList.remove('sheet-open');
-        document.removeEventListener('keydown', onKey);
-        customerOrderTab = 'pending';
-        selectedSection = 'orders';
-        await renderDashboard();
-        showPopup({
-            type: 'success',
-            title: repeatsDaily ? 'Daily routine created' : 'Order placed!',
-            message: repeatsDaily
-                ? `${vendorName} will receive your order every day from ${date}.`
-                : `Your order with ${vendorName} is scheduled for ${date}. You will be notified when it is accepted.`,
-            autoClose: 5000
-        });
-    });
+    bindGpsButtonIn(document, '#' + buttonId, '#' + latitudeId, '#' + longitudeId, '#' + statusId,
+        message => showMessage(message, 'error'));
+    return button;
 }
 
 function bindGpsButtonIn(root, buttonSelector, latitudeSelector, longitudeSelector, statusSelector, onError) {
@@ -3220,6 +3110,368 @@ function bindGpsButtonIn(root, buttonSelector, latitudeSelector, longitudeSelect
     });
 }
 
+// Connects the signed-in customer to a vendor the first time they order from it.
+async function ensureCustomerForVendor(vendorId, name) {
+    const existing = customerRecordFor(vendorId);
+    if (existing) return existing.id;
+    const { data: customerId, error } = await supabase.rpc('connect_to_vendor', {
+        p_vendor_id: vendorId,
+        p_name: name || null
+    });
+    if (error) throw error;
+    const { data: records } = await supabase
+        .from('customers')
+        .select('id, name, phone, vendor_id, vendors(id, business_name, business_description, phone, upi_id, bank_account_name, bank_account_number, bank_ifsc, razorpay_enabled)')
+        .eq('auth_user_id', currentUser.id);
+    if (records) currentCustomerRecords = records;
+    return customerId;
+}
+
+// Saves the chosen delivery address for this vendor if it is not there yet.
+async function ensureLocationForVendor(customerId, vendorId, address) {
+    const { data: rows, error } = await supabase.from('customer_locations')
+        .select('id, address, latitude, longitude')
+        .eq('customer_id', customerId)
+        .eq('vendor_id', vendorId);
+    if (error) throw error;
+    const same = (rows || []).find(row =>
+        row.address === address.address
+        && Math.abs(Number(row.latitude) - address.latitude) < 0.00001
+        && Math.abs(Number(row.longitude) - address.longitude) < 0.00001);
+    if (same) return same.id;
+    const { data, error: insertError } = await supabase.from('customer_locations').insert({
+        vendor_id: vendorId,
+        customer_id: customerId,
+        label: address.label,
+        address: address.address,
+        latitude: address.latitude,
+        longitude: address.longitude
+    }).select('id').single();
+    if (insertError) throw insertError;
+    return data.id;
+}
+
+async function loadAddressBook() {
+    const customerIds = currentCustomerRecords.map(record => record.id);
+    if (!customerIds.length) return [];
+    const { data, error } = await supabase.from('customer_locations')
+        .select('label, address, latitude, longitude')
+        .in('customer_id', customerIds)
+        .order('created_at', { ascending: false });
+    if (error) throw error;
+    const seen = new Set();
+    return (data || []).filter(row => {
+        const key = `${row.address}|${Number(row.latitude).toFixed(5)}|${Number(row.longitude).toFixed(5)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    }).map(row => ({
+        label: row.label,
+        address: row.address,
+        latitude: Number(row.latitude),
+        longitude: Number(row.longitude)
+    }));
+}
+
+// Renders the order form into `container`. `source` supplies the lines and
+// handles quantity changes, so the same form serves the cart and "Buy now".
+async function renderCheckoutPanel(container, source) {
+    const minimumDate = tomorrowDateString();
+    let addressBook = [];
+    try {
+        addressBook = await loadAddressBook();
+    } catch (error) {
+        container.innerHTML = `<p class="error-text">${escapeHtml(readableError(error))}</p>`;
+        return;
+    }
+    const needsName = !currentCustomerRecords.length;
+    const defaultName = currentUser.user_metadata?.full_name || currentUser.user_metadata?.name || '';
+
+    const draw = () => {
+        const lines = source.getLines();
+        if (!lines.length) {
+            source.onEmpty();
+            return;
+        }
+        const groups = groupLinesByVendor(lines);
+        const total = groups.reduce((sum, group) => sum + group.subtotal, 0);
+        const previousDate = container.querySelector('#checkoutDate')?.value || minimumDate;
+        const previousRepeat = container.querySelector('#checkoutRepeat')?.checked || false;
+        const previousAddress = container.querySelector('#checkoutAddress')?.value || '0';
+        const previousName = container.querySelector('#checkoutName')?.value ?? defaultName;
+        const newOpen = container.querySelector('#newAddressBox') ? !container.querySelector('#newAddressBox').hidden : !addressBook.length;
+        const keep = ['newAddressLabel', 'newAddressText', 'newAddressLat', 'newAddressLng'].reduce((values, id) => {
+            values[id] = container.querySelector('#' + id)?.value || '';
+            return values;
+        }, {});
+
+        container.innerHTML = `
+            ${groups.length > 1 ? `<div class="vendor-notice" role="note">
+                <strong>${groups.length} vendors in your cart</strong>
+                <p>Each vendor delivers separately, so you will get ${groups.length} orders and ${groups.length} separate bills.</p>
+            </div>` : ''}
+            <div id="checkoutMessage" class="message" hidden></div>
+            <div class="bill-groups">
+                ${groups.map((group, index) => `
+                    <section class="bill-group">
+                        <header>
+                            <div><span class="bill-tag">Bill ${index + 1}</span><strong>${escapeHtml(group.vendorName)}</strong></div>
+                            <strong class="bill-subtotal">${formatMoney(group.subtotal)}</strong>
+                        </header>
+                        ${group.lines.map(line => `
+                            <div class="checkout-line">
+                                ${productImageMarkup(line.product, 'checkout-thumb')}
+                                <div class="checkout-line-info">
+                                    <strong>${escapeHtml(line.product.name)}</strong>
+                                    <span>${formatMoney(line.product.price)} / ${escapeHtml(line.product.unit)}</span>
+                                </div>
+                                ${quantityControlMarkup(line.product.id, line.qty)}
+                                <strong class="checkout-line-total">${formatMoney(line.qty * line.product.price)}</strong>
+                            </div>`).join('')}
+                    </section>`).join('')}
+            </div>
+            <div class="checkout-total"><span>${groups.length > 1 ? `Total of ${groups.length} bills` : 'Total'}</span><strong>${formatMoney(total)}</strong></div>
+            <form id="checkoutForm" class="checkout-form">
+                ${needsName ? `<label>Your name<input id="checkoutName" value="${escapeHtml(previousName)}" autocomplete="name" placeholder="So the vendor knows who is ordering" required></label>` : ''}
+                <label>Delivery date
+                    <input id="checkoutDate" type="date" min="${minimumDate}" value="${escapeHtml(previousDate)}" required>
+                </label>
+                <p class="form-hint">Orders can only be placed for tomorrow or later, not for the same day.</p>
+                <label class="order-repeat-option">
+                    <input id="checkoutRepeat" type="checkbox" ${previousRepeat ? 'checked' : ''}>
+                    Repeat every day from the selected date (routine order)
+                </label>
+                ${addressBook.length ? `<label>Delivery address
+                    <select id="checkoutAddress">
+                        ${addressBook.map((address, index) => `<option value="${index}" ${String(index) === previousAddress ? 'selected' : ''}>${escapeHtml(address.label)} · ${escapeHtml(address.address)}</option>`).join('')}
+                        <option value="new" ${previousAddress === 'new' ? 'selected' : ''}>+ Add a new address</option>
+                    </select>
+                </label>` : ''}
+                <div id="newAddressBox" class="new-location-box" ${newOpen || previousAddress === 'new' ? '' : 'hidden'}>
+                    <label>Address name<input id="newAddressLabel" value="${escapeHtml(keep.newAddressLabel)}" placeholder="Home, shop, etc."></label>
+                    <label>Delivery address<textarea id="newAddressText" placeholder="Street, area, city">${escapeHtml(keep.newAddressText)}</textarea></label>
+                    <input id="newAddressLat" type="hidden" value="${escapeHtml(keep.newAddressLat)}">
+                    <input id="newAddressLng" type="hidden" value="${escapeHtml(keep.newAddressLng)}">
+                    <button id="newAddressGps" class="secondary-button" type="button">${keep.newAddressLat ? 'Refresh GPS location' : 'Use current GPS location'}</button>
+                    <p id="newAddressStatus" class="form-hint">${keep.newAddressLat ? 'GPS location saved.' : 'Allow location access to save an accurate map pin.'}</p>
+                </div>
+                <button id="placeOrderButton" class="primary-button" type="submit">${groups.length > 1 ? `Place ${groups.length} orders · ${formatMoney(total)}` : `Place order · ${formatMoney(total)}`}</button>
+            </form>`;
+
+        const showMessageHere = (text, type = 'error') => {
+            const box = container.querySelector('#checkoutMessage');
+            box.textContent = text;
+            box.className = `message ${type}`;
+            box.hidden = false;
+            box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        };
+
+        container.querySelectorAll('[data-qty-change]').forEach(button => {
+            button.addEventListener('click', () => {
+                source.change(button.dataset.productId, Number(button.dataset.qtyChange));
+                draw();
+            });
+        });
+        const addressSelect = container.querySelector('#checkoutAddress');
+        const newBox = container.querySelector('#newAddressBox');
+        addressSelect?.addEventListener('change', () => { newBox.hidden = addressSelect.value !== 'new'; });
+        bindGpsButtonIn(container, '#newAddressGps', '#newAddressLat', '#newAddressLng', '#newAddressStatus', showMessageHere);
+
+        container.querySelector('#checkoutForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            const date = container.querySelector('#checkoutDate').value;
+            if (!date || date < tomorrowDateString()) {
+                showMessageHere('Orders cannot be placed for the same day. Choose tomorrow or a later date.');
+                return;
+            }
+            let address;
+            if (addressSelect && addressSelect.value !== 'new') {
+                address = addressBook[Number(addressSelect.value)];
+            } else {
+                const label = container.querySelector('#newAddressLabel').value.trim();
+                const text = container.querySelector('#newAddressText').value.trim();
+                const latitude = Number(container.querySelector('#newAddressLat').value);
+                const longitude = Number(container.querySelector('#newAddressLng').value);
+                if (!label || !text) {
+                    showMessageHere('Enter a name and the delivery address.');
+                    return;
+                }
+                if (!container.querySelector('#newAddressLat').value || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+                    showMessageHere('Tap "Use current GPS location" so the vendor can find you.');
+                    return;
+                }
+                address = { label, address: text, latitude, longitude };
+            }
+            const name = container.querySelector('#checkoutName')?.value.trim() || '';
+            if (needsName && !name) {
+                showMessageHere('Enter your name.');
+                return;
+            }
+            const repeats = container.querySelector('#checkoutRepeat').checked;
+
+            if (groups.length > 1) {
+                const choice = await showPopup({
+                    type: 'info',
+                    sound: false,
+                    title: `${groups.length} vendors, ${groups.length} bills`,
+                    message: `Your cart has products from ${groups.length} vendors, so they will deliver separately and bill you separately: ${groups.map(group => `${group.vendorName} ${formatMoney(group.subtotal)}`).join(', ')}. Total ${formatMoney(total)}.`,
+                    actions: [
+                        { id: 'back', label: 'Review cart', variant: 'secondary' },
+                        { id: 'go', label: `Place ${groups.length} orders`, variant: 'primary' }
+                    ]
+                });
+                if (choice !== 'go') return;
+            }
+
+            const button = container.querySelector('#placeOrderButton');
+            button.disabled = true;
+            button.textContent = 'Placing your order…';
+            showBusy(groups.length > 1 ? 'Placing your orders…' : 'Placing your order…');
+            const placed = [];
+            const failed = [];
+            try {
+                for (const group of groups) {
+                    try {
+                        const customerId = await ensureCustomerForVendor(group.vendorId, name);
+                        const locationId = await ensureLocationForVendor(customerId, group.vendorId, address);
+                        const { error } = await supabase.rpc(
+                            repeats ? 'create_customer_order_schedule' : 'place_customer_order',
+                            {
+                                p_vendor_id: group.vendorId,
+                                p_location_id: locationId,
+                                ...(repeats ? { p_starts_on: date } : { p_scheduled_for: date }),
+                                p_items: group.lines.map(line => ({ product_id: line.product.id, quantity: line.qty }))
+                            }
+                        );
+                        if (error) throw error;
+                        if (repeats) {
+                            await supabase.rpc('materialize_customer_orders', {
+                                p_vendor_id: group.vendorId,
+                                p_order_date: date
+                            });
+                        }
+                        placed.push(group);
+                    } catch (error) {
+                        failed.push({ group, message: readableError(error) });
+                    }
+                }
+            } finally {
+                hideBusy();
+            }
+
+            if (placed.length) source.onPlaced(placed);
+            if (!placed.length) {
+                button.disabled = false;
+                button.textContent = 'Try again';
+                showMessageHere(failed[0]?.message || 'Your order could not be placed.');
+                return;
+            }
+            const placedText = placed.map(group => `${group.vendorName} ${formatMoney(group.subtotal)}`).join(', ');
+            customerOrderTab = 'pending';
+            selectedSection = 'orders';
+            await renderDashboard();
+            showPopup({
+                type: failed.length ? 'warning' : 'success',
+                title: failed.length ? 'Some orders were placed' : (repeats ? 'Daily routine created!' : 'Order placed!'),
+                message: `${placed.length === 1 ? 'Your order' : `${placed.length} orders`} for ${date}: ${placedText}.`
+                    + (failed.length ? ` Not placed: ${failed.map(item => `${item.group.vendorName} (${item.message})`).join('; ')}. They are still in your cart.` : ' You will be notified when they are accepted.'),
+                autoClose: failed.length ? 0 : 6000
+            });
+        });
+    };
+    draw();
+}
+
+function openBuyNow(product, onClose) {
+    let lines = [{ product: productSnapshot(product, product.vendorName), qty: quantityStep(product.unit) }];
+    const backdrop = document.createElement('div');
+    backdrop.className = 'sheet-backdrop';
+    backdrop.innerHTML = `
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="checkoutTitle">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <div class="sheet-header">
+                <div><h2 id="checkoutTitle">Buy now</h2><p class="muted">${escapeHtml(product.vendorName)}</p></div>
+                <button id="closeCheckout" class="icon-button" type="button" aria-label="Close">✕</button>
+            </div>
+            <div id="buyNowBody"></div>
+        </div>`;
+    document.body.append(backdrop);
+    document.body.classList.add('sheet-open');
+    const close = () => {
+        backdrop.remove();
+        document.body.classList.remove('sheet-open');
+        document.removeEventListener('keydown', onKey);
+        onClose?.();
+    };
+    const onKey = event => { if (event.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    backdrop.addEventListener('click', event => { if (event.target === backdrop) close(); });
+    backdrop.querySelector('#closeCheckout').addEventListener('click', close);
+    renderCheckoutPanel(backdrop.querySelector('#buyNowBody'), {
+        getLines: () => lines,
+        change: (productId, direction) => {
+            const line = lines.find(item => item.product.id === productId);
+            if (!line) return;
+            line.qty = Math.round((line.qty + direction * quantityStep(line.product.unit)) * 100) / 100;
+            lines = lines.filter(item => item.qty > 0);
+        },
+        onEmpty: close,
+        onPlaced: () => close()
+    });
+}
+
+async function renderCustomerCart() {
+    if (!cartCount()) {
+        renderLayout(`
+            <div class="section-heading"><div><h1>Cart</h1><p class="muted">Your cart is empty.</p></div></div>
+            <div class="panel empty-state">
+                <span class="empty-icon">${iconSvg('cart')}</span>
+                <p>Add products from any vendor and check out in one go.</p>
+                <button id="browseProducts" class="primary-button" type="button">Browse products</button>
+            </div>
+        `);
+        document.getElementById('browseProducts').addEventListener('click', () => {
+            selectedSection = 'products';
+            renderDashboard();
+        });
+        return;
+    }
+    renderLayout(`
+        <div class="section-heading">
+            <div>
+                <h1>Cart</h1>
+                <p class="muted">Review your items, then place your order for tomorrow or later.</p>
+            </div>
+            <button id="clearCartButton" class="text-button" type="button">Clear cart</button>
+        </div>
+        <section class="panel"><div id="cartBody"></div></section>
+    `);
+    document.getElementById('clearCartButton').addEventListener('click', async () => {
+        const choice = await showPopup({
+            type: 'warning',
+            sound: false,
+            title: 'Clear your cart?',
+            message: 'All items will be removed from your cart.',
+            actions: [
+                { id: 'keep', label: 'Keep items', variant: 'secondary' },
+                { id: 'clear', label: 'Clear cart', variant: 'primary' }
+            ]
+        });
+        if (choice !== 'clear') return;
+        clearCart();
+        renderCustomerCart();
+    });
+    renderCheckoutPanel(document.getElementById('cartBody'), {
+        getLines: cartLines,
+        change: changeCartQuantity,
+        onEmpty: () => renderCustomerCart(),
+        onPlaced: placed => {
+            placed.forEach(group => group.lines.forEach(line => { delete cart.items[line.product.id]; }));
+            persistCart();
+        }
+    });
+}
+
 function orderPaymentBadge(order) {
     const sale = order.sales;
     if (order.status === 'cancelled') return '';
@@ -3240,8 +3492,16 @@ async function renderCustomerOrders() {
     if (!customerIds.length || !vendorIds.length) {
         renderLayout(`
             <div class="section-heading"><div><h1>Orders</h1><p class="muted">Your orders will appear here.</p></div></div>
-            <div class="panel"><p class="muted">No linked businesses are ready to take orders yet.</p></div>
+            <div class="panel empty-state">
+                <span class="empty-icon">${iconSvg('orders')}</span>
+                <p>You have no orders yet.</p>
+                <button id="startShopping" class="primary-button" type="button">Start shopping</button>
+            </div>
         `);
+        document.getElementById('startShopping').addEventListener('click', () => {
+            selectedSection = 'products';
+            renderDashboard();
+        });
         return;
     }
 
@@ -3480,6 +3740,86 @@ async function renderCustomerOrders() {
     });
 }
 
+// ----- vendor location (used to sort deliveries nearest-first) -----
+
+function distanceKm(from, to) {
+    const toRadians = degrees => degrees * Math.PI / 180;
+    const earthRadiusKm = 6371;
+    const deltaLat = toRadians(to.lat - from.lat);
+    const deltaLng = toRadians(to.lng - from.lng);
+    const a = Math.sin(deltaLat / 2) ** 2
+        + Math.cos(toRadians(from.lat)) * Math.cos(toRadians(to.lat)) * Math.sin(deltaLng / 2) ** 2;
+    return 2 * earthRadiusKm * Math.asin(Math.sqrt(a));
+}
+
+function formatDistance(km) {
+    return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
+}
+
+function stopVendorLocationTracking() {
+    if (vendorLocationWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(vendorLocationWatch);
+    vendorLocationWatch = null;
+}
+
+// Asks for GPS right after a vendor signs in, then keeps the position fresh.
+function startVendorLocationTracking() {
+    if (!navigator.geolocation || vendorLocationWatch !== null) return;
+    vendorLocationState = 'asking';
+    vendorLocationWatch = navigator.geolocation.watchPosition(position => {
+        const first = !vendorLocation;
+        const moved = vendorLocation
+            ? distanceKm(vendorLocation, { lat: position.coords.latitude, lng: position.coords.longitude })
+            : Infinity;
+        vendorLocation = { lat: position.coords.latitude, lng: position.coords.longitude, at: Date.now() };
+        vendorLocationState = 'on';
+        // Re-sort the orders on the first fix, or after moving about 300 m.
+        if ((first || moved > 0.3) && currentRole === 'vendor' && selectedSection === 'orders') renderDailyOrders();
+    }, error => {
+        vendorLocationState = error.code === 1 ? 'denied' : 'unavailable';
+        stopVendorLocationTracking();
+        if (currentRole === 'vendor' && selectedSection === 'orders') renderDailyOrders();
+    }, { enableHighAccuracy: true, maximumAge: 60000, timeout: 20000 });
+}
+
+// Nearest delivery first, then each next stop is the closest to the one before.
+function planDeliveryRoute(orders, start) {
+    const hasPosition = order => order.latitude != null && order.longitude != null
+        && Number.isFinite(Number(order.latitude)) && Number.isFinite(Number(order.longitude));
+    const remaining = orders.filter(hasPosition);
+    const route = [];
+    let current = start;
+    while (remaining.length) {
+        let bestIndex = 0;
+        let bestDistance = Infinity;
+        remaining.forEach((order, index) => {
+            const distance = distanceKm(current, { lat: Number(order.latitude), lng: Number(order.longitude) });
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestIndex = index;
+            }
+        });
+        const [next] = remaining.splice(bestIndex, 1);
+        route.push({ order: next, legKm: bestDistance });
+        current = { lat: Number(next.latitude), lng: Number(next.longitude) };
+    }
+    return route;
+}
+
+function routeDirectionsLink(start, route) {
+    const stops = route.slice(0, 10).map(stop => `${stop.order.latitude},${stop.order.longitude}`);
+    if (!stops.length) return '';
+    const destination = stops[stops.length - 1];
+    const waypoints = stops.slice(0, -1);
+    const query = new URLSearchParams({
+        api: '1',
+        origin: `${start.lat},${start.lng}`,
+        destination,
+        travelmode: 'driving'
+    });
+    if (waypoints.length) query.set('waypoints', waypoints.join('|'));
+    return `https://www.google.com/maps/dir/?${query.toString()}`;
+}
+
 async function renderDailyOrders() {
     const today = localDateString(new Date());
     const isOperationsStaff = currentBusinessRole === 'operations';
@@ -3497,15 +3837,71 @@ async function renderDailyOrders() {
             return;
         }
     }
-    const { data: orders, error } = await supabase.from('customer_orders')
-        .select('id, scheduled_for, location_label, location_address, latitude, longitude, status, customers(name, phone), customer_order_items(quantity, unit_price, total_amount, products(name, unit))')
-        .eq('vendor_id', currentVendor.id)
-        .eq('scheduled_for', orderDate)
-        .order('created_at');
-    if (error) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
+    const [ordersResult, stockResult] = await Promise.all([
+        supabase.from('customer_orders')
+            .select('id, scheduled_for, location_label, location_address, latitude, longitude, status, created_at, customers(name, phone), customer_order_items(quantity, unit_price, total_amount, products(id, name, unit))')
+            .eq('vendor_id', currentVendor.id)
+            .eq('scheduled_for', orderDate)
+            .order('created_at'),
+        supabase.from('products')
+            .select('id, current_stock')
+            .eq('vendor_id', currentVendor.id)
+    ]);
+    const failedResult = [ordersResult, stockResult].find(result => result.error);
+    if (failedResult) {
+        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
         return;
     }
+    const orders = ordersResult.data || [];
+    const stockById = new Map((stockResult.data || []).map(product => [product.id, Number(product.current_stock)]));
+
+    // Everything that still has to be prepared for this date.
+    const openOrders = orders.filter(order => ['pending', 'accepted'].includes(order.status));
+    const needed = new Map();
+    for (const order of openOrders) {
+        for (const item of order.customer_order_items || []) {
+            const key = item.products?.id || item.products?.name;
+            const row = needed.get(key) || {
+                id: item.products?.id,
+                name: item.products?.name || 'Product',
+                unit: item.products?.unit || '',
+                quantity: 0,
+                orders: 0
+            };
+            row.quantity += Number(item.quantity);
+            row.orders += 1;
+            needed.set(key, row);
+        }
+    }
+    const neededRows = [...needed.values()].sort((first, second) => first.name.localeCompare(second.name));
+
+    // Deliveries to make, nearest first, each next stop closest to the one before.
+    const route = vendorLocation && openOrders.length ? planDeliveryRoute(openOrders, vendorLocation) : [];
+    const routedIds = new Set(route.map(stop => stop.order.id));
+    const unrouted = openOrders.filter(order => !routedIds.has(order.id));
+    const finished = orders.filter(order => !['pending', 'accepted'].includes(order.status));
+    const stopByOrder = new Map(route.map((stop, index) => [stop.order.id, { number: index + 1, legKm: stop.legKm }]));
+    const sortedOrders = vendorLocation
+        ? [...route.map(stop => stop.order), ...unrouted, ...finished]
+        : orders;
+    const directionsLink = vendorLocation ? routeDirectionsLink(vendorLocation, route) : '';
+
+    const locationBanner = vendorLocation
+        ? `<div class="route-banner on">
+            <span>${iconSvg('map')}</span>
+            <div><strong>Route from your location</strong><small>${route.length ? `${route.length} ${route.length === 1 ? 'stop' : 'stops'}, nearest first. Each next stop is the closest to the one before.` : 'No open deliveries to route.'}</small></div>
+            ${directionsLink ? `<a class="primary-button route-link" href="${escapeHtml(directionsLink)}" target="_blank" rel="noopener noreferrer">Open route</a>` : ''}
+        </div>`
+        : `<div class="route-banner">
+            <span>${iconSvg('map')}</span>
+            <div><strong>${vendorLocationState === 'denied' ? 'Location is blocked' : 'Sort deliveries by distance'}</strong>
+            <small>${vendorLocationState === 'denied'
+                ? 'Allow location for this site in your browser settings, then try again.'
+                : vendorLocationState === 'unavailable'
+                    ? 'Your location could not be found. Check that GPS is on.'
+                    : 'Turn on location to see the nearest deliveries first.'}</small></div>
+            <button id="enableLocation" class="secondary-button route-link" type="button">Turn on location</button>
+        </div>`;
 
     renderLayout(`
         <div class="section-heading daily-orders-heading">
@@ -3519,13 +3915,49 @@ async function renderDailyOrders() {
                 isOperationsStaff ? today : ''
             )}
         </div>
-        ${orders?.length ? `<div class="customer-order-list">${orders.map(order => {
+
+        ${neededRows.length ? `<section class="panel needed-panel">
+            <div class="records-heading">
+                <div>
+                    <h3>Items to prepare</h3>
+                    <p class="muted">Total needed to complete the ${openOrders.length} open ${openOrders.length === 1 ? 'order' : 'orders'} for this date.</p>
+                </div>
+            </div>
+            <div class="needed-list">
+                ${neededRows.map(row => {
+                    const stock = stockById.get(row.id);
+                    const short = Number.isFinite(stock) && stock < row.quantity;
+                    return `<div class="needed-row ${short ? 'short' : ''}">
+                        <div><strong>${escapeHtml(row.name)}</strong><small>${row.orders} ${row.orders === 1 ? 'order' : 'orders'}</small></div>
+                        <div class="needed-qty"><strong>${formatQuantity(row.quantity)} ${escapeHtml(row.unit)}</strong>
+                            <small>${Number.isFinite(stock)
+                                ? (short ? `In stock ${formatQuantity(stock)} · short by ${formatQuantity(row.quantity - stock)}` : `In stock ${formatQuantity(stock)}`)
+                                : ''}</small></div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </section>` : ''}
+
+        ${openOrders.length ? locationBanner : ''}
+
+        ${orders.length ? `<div class="customer-order-list">${sortedOrders.map(order => {
             const total = (order.customer_order_items || []).reduce((sum, item) => sum + Number(item.total_amount), 0);
+            const stop = stopByOrder.get(order.id);
+            const fromYou = vendorLocation && order.latitude != null && Number.isFinite(Number(order.latitude))
+                ? distanceKm(vendorLocation, { lat: Number(order.latitude), lng: Number(order.longitude) })
+                : null;
             return `<article class="panel vendor-order-card">
                 <div class="sale-card-heading">
-                    <div><strong>${escapeHtml(order.customers?.name || 'Customer')}</strong><span>${escapeHtml(order.customers?.phone || '')} · ${escapeHtml(order.location_label)}</span></div>
+                    <div>
+                        ${stop ? `<span class="stop-tag">Stop ${stop.number}</span>` : ''}
+                        <strong>${escapeHtml(order.customers?.name || 'Customer')}</strong>
+                        <span>${escapeHtml(order.customers?.phone || '')} · ${escapeHtml(order.location_label)}</span>
+                    </div>
                     ${orderStatusMarkup(order.status)}
                 </div>
+                ${fromYou !== null && ['pending', 'accepted'].includes(order.status)
+                    ? `<p class="distance-line">${iconSvg('map')}<span>${formatDistance(fromYou)} from you${stop && stop.number > 1 ? ` · ${formatDistance(stop.legKm)} from the previous stop` : ''}</span></p>`
+                    : ''}
                 <ul>${(order.customer_order_items || []).map(item => `
                     <li>${escapeHtml(item.products?.name || 'Product')} · ${Number(item.quantity)} ${escapeHtml(item.products?.unit || '')} × ${formatMoney(item.unit_price)}</li>
                 `).join('')}</ul>
@@ -3546,6 +3978,11 @@ async function renderDailyOrders() {
         selectedVendorOrdersDate = event.target.value;
         renderDailyOrders();
     });
+    document.getElementById('enableLocation')?.addEventListener('click', () => {
+        stopVendorLocationTracking();
+        vendorLocationState = 'asking';
+        startVendorLocationTracking();
+    });
     document.querySelectorAll('[data-order-status]').forEach(button => {
         button.addEventListener('click', async () => {
             const { error: updateError } = await supabase.from('customer_orders')
@@ -3558,279 +3995,6 @@ async function renderDailyOrders() {
             }
             await renderDailyOrders();
         });
-    });
-}
-
-async function renderVendorDirectory() {
-    const [vendorsResult, requestsResult] = await Promise.all([
-        supabase.from('customer_vendor_directory')
-            .select('id, business_name, business_description, address, phone, upi_id, razorpay_enabled')
-            .order('business_name'),
-        supabase.from('customer_vendor_requests')
-            .select('vendor_id, status')
-            .eq('user_id', currentUser.id)
-    ]);
-    const failedResult = [vendorsResult, requestsResult].find(result => result.error);
-    if (failedResult) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(failedResult.error))}</p>`);
-        return;
-    }
-
-    const vendors = vendorsResult.data || [];
-    const linkedVendors = new Set(currentCustomerRecords.map(record => record.vendor_id));
-    const requests = new Map((requestsResult.data || []).map(request => [request.vendor_id, request.status]));
-    const defaultName = currentUser.user_metadata?.full_name
-        || currentUser.user_metadata?.name
-        || currentCustomerRecords[0]?.name
-        || '';
-    const connectedCount = vendors.filter(vendor => linkedVendors.has(vendor.id)).length;
-    renderLayout(`
-        <div class="section-heading">
-            <div>
-                <h1>Businesses</h1>
-                <p class="muted">Pick a business to see its products and order.</p>
-            </div>
-            <span class="count-chip">${vendors.length} ${vendors.length === 1 ? 'business' : 'businesses'}${connectedCount ? ` · ${connectedCount} connected` : ''}</span>
-        </div>
-        <div id="message" class="message" hidden></div>
-        <label class="directory-name-field" ${vendors.length === connectedCount ? 'hidden' : ''}>Your name (used when you request a business)
-            <input id="directoryCustomerName" value="${escapeHtml(defaultName)}" autocomplete="name">
-        </label>
-        <div class="vendor-directory-list">
-            ${vendors.map(vendor => {
-                const requestStatus = requests.get(vendor.id);
-                const linked = linkedVendors.has(vendor.id) || requestStatus === 'accepted';
-                return `<article class="panel vendor-directory-card ${linked ? 'vendor-card-linked' : ''}">
-                    <div class="sale-card-heading">
-                        <div>
-                            <strong>${escapeHtml(vendor.business_name)}</strong>
-                            ${vendor.address ? `<span>${escapeHtml(vendor.address)}</span>` : ''}
-                        </div>
-                        ${linked
-                            ? '<span class="order-status active">Connected</span>'
-                            : requestStatus === 'pending'
-                                ? '<span class="order-status pending">Request sent</span>'
-                                : ''}
-                    </div>
-                    ${vendor.business_description ? `<p>${escapeHtml(vendor.business_description)}</p>` : '<p class="muted">This business has not added a description yet.</p>'}
-                    ${vendorContactMarkup(vendor)}
-                    ${linked
-                        ? `<button class="primary-button" type="button" data-shop-vendor="${vendor.id}">View products</button>`
-                        : requestStatus === 'pending'
-                            ? ''
-                            : `<button class="primary-button" type="button" data-request-vendor="${vendor.id}">Request to connect</button>`}
-                </article>`;
-            }).join('')}
-        </div>
-        ${vendors.length ? '' : '<div class="panel"><p class="muted">No businesses are listed yet.</p></div>'}
-    `);
-
-    document.querySelectorAll('[data-shop-vendor]').forEach(button => {
-        button.addEventListener('click', () => {
-            selectedShopVendorId = button.dataset.shopVendor;
-            selectedSection = 'products';
-            renderDashboard();
-        });
-    });
-
-    document.querySelectorAll('[data-request-vendor]').forEach(button => {
-        button.addEventListener('click', async () => {
-            const requestedName = document.getElementById('directoryCustomerName').value.trim();
-            if (!requestedName) {
-                showMessage('Enter your name before sending a request.', 'error');
-                document.getElementById('directoryCustomerName').focus();
-                return;
-            }
-            button.disabled = true;
-            const { error } = await supabase.rpc('request_to_join_vendor', {
-                p_vendor_id: button.dataset.requestVendor,
-                p_requested_name: requestedName
-            });
-            if (error) {
-                showMessage(readableError(error), 'error');
-                button.disabled = false;
-                return;
-            }
-            await loadApplication('customer');
-            selectedSection = 'vendors';
-            await renderVendorDirectory();
-            showPopup({
-                type: 'success',
-                title: 'Request sent',
-                message: 'The business will notify you after reviewing your request.',
-                autoClose: 4000
-            });
-        });
-    });
-}
-
-async function renderCustomerRequests() {
-    const { data: requests, error } = await supabase.from('customer_vendor_requests')
-        .select('id, requested_name, verified_phone, status, created_at')
-        .eq('vendor_id', currentVendor.id)
-        .eq('status', 'pending')
-        .order('created_at', { ascending: false });
-    if (error) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
-        return;
-    }
-
-    renderLayout(`
-        <div class="section-heading">
-            <div>
-                <h1>Customer requests</h1>
-                <p class="muted">Review connection requests before linking a customer to this business.</p>
-            </div>
-        </div>
-        <div id="message" class="message" hidden></div>
-        ${requests?.length ? `<div class="customer-order-list">${requests.map(request => `
-            <article class="panel customer-request-card">
-                <div>
-                    <strong>${escapeHtml(request.requested_name)}</strong>
-                    <span>${escapeHtml(request.verified_phone)} · ${escapeHtml(new Date(request.created_at).toLocaleDateString())}</span>
-                </div>
-                <div class="order-action-row">
-                    <button class="primary-button" type="button" data-approve-request="${request.id}">Approve and link</button>
-                    <button class="text-button" type="button" data-decline-request="${request.id}">Decline</button>
-                </div>
-            </article>
-        `).join('')}</div>` : '<div class="panel"><p class="muted">There are no pending customer requests.</p></div>'}
-    `);
-
-    const processRequest = async (id, action) => {
-        const { error: actionError } = await supabase.rpc(action, { p_request_id: id });
-        if (actionError) {
-            showMessage(readableError(actionError), 'error');
-            return;
-        }
-        const { count, error: notificationCountError } = await supabase
-            .from('notifications')
-            .select('id', { count: 'exact', head: true })
-            .is('read_at', null);
-        if (notificationCountError) {
-            await renderCustomerRequests();
-            showMessage(`Request processed, but the notification count could not be refreshed: ${readableError(notificationCountError)}`, 'error');
-            return;
-        }
-        unreadNotificationCount = count || 0;
-        await renderCustomerRequests();
-        showMessage(action === 'approve_customer_vendor_request'
-            ? 'Customer approved and linked. They have been notified.'
-            : 'Request declined. The customer has been notified.');
-    };
-    document.querySelectorAll('[data-approve-request]').forEach(button => {
-        button.addEventListener('click', () => processRequest(
-            button.dataset.approveRequest, 'approve_customer_vendor_request'
-        ));
-    });
-    document.querySelectorAll('[data-decline-request]').forEach(button => {
-        button.addEventListener('click', () => processRequest(
-            button.dataset.declineRequest, 'decline_customer_vendor_request'
-        ));
-    });
-}
-
-async function renderNotifications() {
-    const { data: notifications, error } = await supabase.from('notifications')
-        .select('id, vendor_id, type, title, body, data, created_at, read_at')
-        .order('created_at', { ascending: false })
-        .limit(100);
-    if (error) {
-        renderLayout(`<p class="error-text">${escapeHtml(readableError(error))}</p>`);
-        return;
-    }
-
-    const unread = (notifications || []).filter(notification => !notification.read_at);
-    unreadNotificationCount = unread.length;
-    renderLayout(`
-        <div class="section-heading notification-heading">
-            <div>
-                <h1>Notifications</h1>
-                <p class="muted">${unread.length ? `${unread.length} unread notification${unread.length === 1 ? '' : 's'}.` : 'You are all caught up.'}</p>
-            </div>
-            <div class="notification-actions ${unread.length ? 'has-mark-all' : 'alerts-only'}">
-                <button id="enableBrowserNotifications" class="secondary-button" type="button">Enable browser alerts</button>
-                ${unread.length ? '<button id="markAllNotificationsRead" class="secondary-button" type="button">Mark all read</button>' : ''}
-            </div>
-        </div>
-        <div id="message" class="message" hidden></div>
-        ${notifications?.length ? `<div class="notification-list">${notifications.map(notification => `
-            <article class="panel notification-card ${notification.read_at ? 'read' : 'unread'}">
-                <div>
-                    <strong>${escapeHtml(notification.title)}</strong>
-                    <p>${escapeHtml(notification.body)}</p>
-                    <small>${escapeHtml(new Date(notification.created_at).toLocaleString())}</small>
-                </div>
-                ${notification.read_at ? '' : `<button class="text-button" type="button" data-mark-notification="${notification.id}">Mark read</button>`}
-            </article>
-        `).join('')}</div>` : '<div class="panel"><p class="muted">Notifications about orders, requests and payments will appear here.</p></div>'}
-    `);
-
-    const markRead = async ids => {
-        const { error: updateError } = await supabase.from('notifications')
-            .update({ read_at: new Date().toISOString() })
-            .in('id', ids)
-            .is('read_at', null);
-        if (updateError) {
-            showMessage(readableError(updateError), 'error');
-            return;
-        }
-        await renderNotifications();
-    };
-    document.querySelectorAll('[data-mark-notification]').forEach(button => {
-        button.addEventListener('click', () => markRead([button.dataset.markNotification]));
-    });
-    document.getElementById('markAllNotificationsRead')?.addEventListener('click', async () => {
-        const { error: updateError } = await supabase.from('notifications')
-            .update({ read_at: new Date().toISOString() })
-            .eq('recipient_user_id', currentUser.id)
-            .is('read_at', null);
-        if (updateError) {
-            showMessage(readableError(updateError), 'error');
-            return;
-        }
-        await renderNotifications();
-    });
-    document.getElementById('enableBrowserNotifications').addEventListener('click', async event => {
-        const button = event.currentTarget;
-        if (import.meta.env.MODE === 'development') {
-            showMessage('Browser push setup is available on the deployed HTTPS app, not the Vite development server.', 'error');
-            return;
-        }
-        const applicationServerKey = import.meta.env.VITE_VAPID_PUBLIC_KEY;
-        if (!applicationServerKey) {
-            showMessage('Browser push is not configured. Add VITE_VAPID_PUBLIC_KEY and deploy again.', 'error');
-            return;
-        }
-        if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
-            showMessage('This browser does not support push notifications.', 'error');
-            return;
-        }
-
-        button.disabled = true;
-        try {
-            const permission = await Notification.requestPermission();
-            if (permission !== 'granted') throw new Error('Allow notifications in your browser settings to enable push alerts.');
-            const registration = await navigator.serviceWorker.ready;
-            const subscription = await registration.pushManager.getSubscription()
-                || await registration.pushManager.subscribe({
-                    userVisibleOnly: true,
-                    applicationServerKey: vapidApplicationKey(applicationServerKey)
-                });
-            const { error: saveError } = await supabase.from('push_subscriptions').upsert({
-                user_id: currentUser.id,
-                endpoint: subscription.endpoint,
-                subscription: subscription.toJSON(),
-                updated_at: new Date().toISOString()
-            }, { onConflict: 'endpoint' });
-            if (saveError) throw new Error(readableError(saveError));
-            showMessage('Browser push alerts are enabled for this device.');
-            button.textContent = 'Browser alerts enabled';
-        } catch (error) {
-            showMessage(error.message || 'Could not enable browser push notifications.', 'error');
-        } finally {
-            button.disabled = false;
-        }
     });
 }
 
@@ -3847,14 +4011,14 @@ async function renderCustomerPayments() {
     const customerIds = currentCustomerRecords.map(customer => customer.id);
     if (!customerIds.length) {
         renderLayout(`
-            <div class="section-heading"><div><h1>Payment</h1><p class="muted">Bills and payments appear here once you are connected to a business.</p></div></div>
+            <div class="section-heading"><div><h1>Payment</h1><p class="muted">Your bills and payments will appear here after your first order.</p></div></div>
             <div class="panel">
-                <p>No businesses are linked yet.</p>
-                <button class="primary-button" id="findBusinessButton" type="button">Choose a business</button>
+                <p>You have no bills yet.</p>
+                <button class="primary-button" id="findBusinessButton" type="button">Start shopping</button>
             </div>
         `);
         document.getElementById('findBusinessButton').addEventListener('click', () => {
-            selectedSection = 'vendors';
+            selectedSection = 'products';
             renderDashboard();
         });
         return;
@@ -4712,7 +4876,7 @@ async function renderProfile(message = '', type = 'success', page = selectedProf
         button.addEventListener('click', () => renderProfile('', 'success', button.dataset.profilePage));
     });
     document.getElementById('profileHomeBack')?.addEventListener('click', () => {
-        selectedSection = currentRole === 'customer' ? 'vendors' : 'overview';
+        selectedSection = currentRole === 'customer' ? 'products' : 'overview';
         selectedProfilePage = 'home';
         dashboardDrilldown = null;
         renderDashboard();

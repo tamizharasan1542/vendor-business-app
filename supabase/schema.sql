@@ -2770,4 +2770,93 @@ $$;
 revoke all on function public.delete_product(uuid) from public;
 grant execute on function public.delete_product(uuid) to authenticated;
 
+-- Product categories, so customers can search and filter across all vendors.
+alter table public.products
+    add column if not exists category text;
+
+create index if not exists idx_products_category
+on public.products(category)
+where is_active;
+
+-- Any signed-in user can browse the active product catalog of every vendor
+-- (name, photo, price, category). Cost price stays hidden by the column grants.
+revoke select on public.products from authenticated;
+grant select (id, vendor_id, name, unit, selling_price, current_stock, is_active, created_at, description, image_url, category)
+on public.products to authenticated;
+
+drop policy if exists "catalog_products_read" on public.products;
+create policy "catalog_products_read"
+on public.products for select to authenticated
+using (is_active);
+
+-- Connect the signed-in customer to a vendor the first time they order from
+-- it. Ordering from several vendors in one cart needs no separate request step.
+create or replace function public.connect_to_vendor(
+    p_vendor_id uuid,
+    p_name text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    existing_id uuid;
+    new_id uuid;
+    phone_digits text := public.auth_phone_digits();
+    display_name text;
+begin
+    if auth.uid() is null or phone_digits = '' then
+        raise exception 'A verified phone number is required';
+    end if;
+    if not exists (select 1 from public.vendors v where v.id = p_vendor_id) then
+        raise exception 'Business not found';
+    end if;
+    if exists (select 1 from public.business_members m where m.user_id = auth.uid()) then
+        raise exception 'This mobile number belongs to a business account and cannot be used as a customer';
+    end if;
+
+    select c.id into existing_id
+    from public.customers c
+    where c.vendor_id = p_vendor_id and c.auth_user_id = auth.uid()
+    limit 1;
+    if existing_id is not null then
+        return existing_id;
+    end if;
+
+    -- Reuse a customer entry the vendor already created for this phone number.
+    select c.id into existing_id
+    from public.customers c
+    where c.vendor_id = p_vendor_id
+      and c.auth_user_id is null
+      and regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') = phone_digits
+    limit 1;
+    if existing_id is not null then
+        update public.customers set auth_user_id = auth.uid() where id = existing_id;
+        return existing_id;
+    end if;
+
+    select coalesce(nullif(trim(p_name), ''), (
+        select c.name from public.customers c
+        where c.auth_user_id = auth.uid() order by c.created_at limit 1
+    ), 'Customer') into display_name;
+
+    insert into public.customers (vendor_id, name, phone, auth_user_id, billing_cycle)
+    values (p_vendor_id, display_name, '+' || phone_digits, auth.uid(), 'daily')
+    returning id into new_id;
+
+    perform public.notify_vendor_members(
+        p_vendor_id,
+        'customer_connected',
+        'New customer',
+        display_name || ' is now ordering from you.',
+        jsonb_build_object('customer_id', new_id),
+        false
+    );
+    return new_id;
+end;
+$$;
+revoke all on function public.connect_to_vendor(uuid, text) from public;
+grant execute on function public.connect_to_vendor(uuid, text) to authenticated;
+
 notify pgrst, 'reload schema';
