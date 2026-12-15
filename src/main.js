@@ -3226,7 +3226,10 @@ async function renderCheckoutPanel(container, source) {
                                     <span>${formatMoney(line.product.price)} / ${escapeHtml(line.product.unit)}</span>
                                 </div>
                                 ${quantityControlMarkup(line.product.id, line.qty)}
-                                <strong class="checkout-line-total">${formatMoney(line.qty * line.product.price)}</strong>
+                                <div class="checkout-line-end">
+                                    <strong class="checkout-line-total">${formatMoney(line.qty * line.product.price)}</strong>
+                                    <button type="button" class="line-remove" data-remove-product="${line.product.id}" aria-label="Remove ${escapeHtml(line.product.name)}" title="Remove">${iconSvg('trash')}</button>
+                                </div>
                             </div>`).join('')}
                     </section>`).join('')}
             </div>
@@ -3269,6 +3272,12 @@ async function renderCheckoutPanel(container, source) {
         container.querySelectorAll('[data-qty-change]').forEach(button => {
             button.addEventListener('click', () => {
                 source.change(button.dataset.productId, Number(button.dataset.qtyChange));
+                draw();
+            });
+        });
+        container.querySelectorAll('[data-remove-product]').forEach(button => {
+            button.addEventListener('click', () => {
+                source.remove(button.dataset.removeProduct);
                 draw();
             });
         });
@@ -3415,6 +3424,7 @@ function openBuyNow(product, onClose) {
             line.qty = Math.round((line.qty + direction * quantityStep(line.product.unit)) * 100) / 100;
             lines = lines.filter(item => item.qty > 0);
         },
+        remove: productId => { lines = lines.filter(item => item.product.id !== productId); },
         onEmpty: close,
         onPlaced: () => close()
     });
@@ -3464,6 +3474,7 @@ async function renderCustomerCart() {
     renderCheckoutPanel(document.getElementById('cartBody'), {
         getLines: cartLines,
         change: changeCartQuantity,
+        remove: productId => { delete cart.items[productId]; persistCart(); },
         onEmpty: () => renderCustomerCart(),
         onPlaced: placed => {
             placed.forEach(group => group.lines.forEach(line => { delete cart.items[line.product.id]; }));
